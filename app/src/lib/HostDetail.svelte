@@ -29,6 +29,7 @@
     oninstall,
     onremoved,
     onchanged,
+    initialTab = null,
   }: {
     host: Host;
     status: HostStatus | undefined;
@@ -38,6 +39,7 @@
     oninstall: () => void;
     onremoved: () => void;
     onchanged: () => void;
+    initialTab?: TabId | null;
   } = $props();
 
   const view = $derived(viewFor(host.id));
@@ -54,7 +56,9 @@
   // ---- tabs ----
   // Remembered per host. The app keys this component by host, so the starting tab is read once, here.
   const tabKey = () => `tab.${host.id}`;
-  let active = $state<TabId>((getPref(tabKey()) as TabId | null) ?? 'overview');
+  // The page is keyed by host, so the first value is the one wanted.
+  // svelte-ignore state_referenced_locally
+  let active = $state<TabId>(initialTab ?? (getPref(tabKey()) as TabId | null) ?? 'overview');
 
   const failed = $derived(status?.services.filter((s) => s.active === 'failed').length ?? 0);
   const netPorts = $derived(status ? groupPorts(status.ports).filter((r) => r.scope === 'network').length : 0);

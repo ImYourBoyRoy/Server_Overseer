@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { accountsBook, daemonCall, installDaemonSaved, isCallFailure, onInstallProgress, rulesAll } from './api.ts';
+  import { accountsBook, rulesAll } from './api.ts';
+  import { bulk } from './bulk.svelte.ts';
+  import type { Item } from './bulkrun.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import { explain, viewFor } from './daemon.svelte.ts';
-  import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, fleetTotals, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, upFor, verdictOf } from './derive.ts';
+  import { viewFor } from './daemon.svelte.ts';
+  import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, fleetIssues, fleetTotals, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor, verdictOf } from './derive.ts';
+  import type { TabId } from './derive.ts';
+  import RunPanel from './RunPanel.svelte';
   import StatusPill from './StatusPill.svelte';
   import type { AccountBook, BusyRules, Host, HostStatus } from './types.ts';
 
@@ -16,6 +20,9 @@
     accountsVersion,
     onselect,
     onaccounts,
+    onprobe,
+    onrefresh,
+    refreshing = false,
   }: {
     hosts: Host[];
     statuses: Record<string, HostStatus>;
@@ -25,14 +32,19 @@
     bundleVersion: string | null;
     /** Changes whenever accounts were edited elsewhere, so this page reloads them. */
     accountsVersion: number;
-    onselect: (id: string) => void;
+    onselect: (id: string, tab?: TabId) => void;
     onaccounts: () => void;
+    /** The read-only status check for one host; the window shows what it returns. */
+    onprobe: (id: string) => Promise<HostStatus>;
+    onrefresh: () => void;
+    refreshing?: boolean;
   } = $props();
 
   let book = $state<AccountBook | null>(null);
   let savedRules = $state<Record<string, BusyRules>>({});
 
   onMount(() => {
+    void bulk.init();
     rulesAll().then((r) => (savedRules = r)).catch(() => {});
   });
   $effect(() => {
@@ -64,6 +76,7 @@
       const load1 = Number.parseFloat(f?.load ?? '');
       const facts: BulkFacts = {
         local: host.local,
+        excluded: bulk.isExcluded(host.id),
         availability: view.availability,
         freshness,
         signInUser: host.user,
@@ -86,7 +99,9 @@
         report,
         restart,
         sudo,
+        excluded: bulk.isExcluded(host.id),
         disk: fullestDisk(status)?.percent ?? null,
+        diskMount: fullestDisk(status)?.mount ?? '',
         mem,
         load1: Number.isFinite(load1) ? load1 : null,
         cores: f?.cores ?? null,
@@ -109,237 +124,157 @@
   }
 
   // ---- bulk actions ----
-  type StepState = 'queued' | 'running' | 'ok' | 'failed' | 'skipped';
-  interface Step {
-    host: string;
-    name: string;
-    state: StepState;
-    text: string;
-    jobId?: string;
-  }
   let confirming = $state<BulkKind | null>(null);
-  let run = $state<{ kind: BulkKind; title: string; steps: Step[]; done: boolean } | null>(null);
-  let progress = $state<Record<string, string>>({});
+  let limits = $state({ maxParallel: 1, stopAfter: 1, backMinutes: 15 });
 
-  onMount(() => {
-    let stop: (() => void) | undefined;
-    let gone = false;
-    void onInstallProgress((p) => (progress[p.host] = p.line)).then((u) => (gone ? u() : (stop = u)));
-    return () => {
-      gone = true;
-      stop?.();
-    };
-  });
+  function ask(kind: BulkKind) {
+    limits = { ...bulk.limitsFor(kind) };
+    confirming = kind;
+  }
 
   const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down' };
 
-  const plan = $derived(
-    confirming
-      ? chosen.map((r) => ({ r, e: bulkEligibility(confirming!, r.facts) }))
-      : [],
-  );
+  const plan = $derived(confirming ? chosen.map((r) => ({ r, e: bulkEligibility(confirming!, r.facts) })) : []);
   const doing = $derived(plan.filter((p) => p.e.ok));
   const skipped = $derived(plan.filter((p) => !p.e.ok));
   const typed = $derived(`${confirming === 'shutdown' ? 'shut down' : 'restart'} ${doing.length} server${doing.length === 1 ? '' : 's'}`);
   const vmNote = $derived(confirming === 'reboot' || confirming === 'shutdown' ? doing.filter((p) => shutsVmsDown(p.r.view.policy?.policy ?? null)).length : 0);
+  const together = $derived((confirming === 'reboot' || confirming === 'shutdown') && limits.maxParallel > 1);
 
-  async function execute() {
+  function execute() {
     const kind = confirming;
     // Take the plan before closing the dialog: it is derived from `confirming`.
-    const todo = plan.filter((p) => p.e.ok);
     const everyone = plan.slice();
+    const chosenLimits = { ...limits };
     confirming = null;
     if (!kind) return;
-    const steps: Step[] = everyone.map(({ r, e }) => ({ host: r.host.id, name: r.host.name, state: e.ok ? 'queued' : 'skipped', text: e.ok ? 'Waiting…' : e.reason }));
-    run = { kind, title: KIND_TITLE[kind], steps, done: false };
-    const live = run;
-    const mine = (id: string) => live.steps.find((s) => s.host === id)!;
-    const fail = (s: Step, e: unknown) => {
-      s.state = 'failed';
-      s.text = isCallFailure(e) ? explain(e) : String(e);
-    };
-
-    if (kind === 'daemon') {
-      // One at a time: each is a root install, and the log lines are easier to follow.
-      for (const { r } of todo) {
-        const s = mine(r.host.id);
-        s.state = 'running';
-        s.text = 'Starting…';
-        progress[r.host.id] = '';
-        try {
-          // Never the update engine (the 3.x rollout is the owner's call); the fleet policy only where 3.x is already there.
-          const fresh = r.freshness === 'missing';
-          await installDaemonSaved(r.host.id, { install_engine: false, install_policy: fresh && /update-clean 3\./.test(r.facts.engine) });
-          await r.view.refreshAll();
-          s.state = 'ok';
-          s.text = `Daemon v${r.view.status?.daemon_version ?? '?'} ${fresh ? 'installed and' : 'is'} running.`;
-        } catch (e) {
-          fail(s, e);
-        }
-      }
-    } else if (kind === 'updates') {
-      await Promise.all(
-        todo.map(async ({ r }) => {
-          const s = mine(r.host.id);
-          s.state = 'running';
-          s.text = 'Asking the daemon…';
-          try {
-            const reply = await daemonCall(r.host.id, { op: 'apply', scope: { kind: 'all' } });
-            if (reply.kind === 'accepted') s.jobId = reply.job_id;
-            await r.view.refreshLight();
-          } catch (e) {
-            fail(s, e);
-          }
-        }),
-      );
-    } else if (kind === 'shutdown') {
-      await Promise.all(
-        todo.map(async ({ r }) => {
-          const s = mine(r.host.id);
-          s.state = 'running';
-          s.text = 'Asking the daemon…';
-          try {
-            const reply = await daemonCall(r.host.id, { op: 'shutdown', host: r.facts.daemonHost });
-            if (reply.kind === 'accepted') s.jobId = reply.job_id;
-            await r.view.refreshLight();
-          } catch (e) {
-            fail(s, e);
-          }
-        }),
-      );
-    } else {
-      for (const { r } of todo) {
-        const s = mine(r.host.id);
-        s.state = 'running';
-        s.text = 'Reading the current restart verdict…';
-        try {
-          await r.view.refreshHeavy();
-          const v = r.view.verdict;
-          if (!v || v.doc.restart.action !== 'reboot') {
-            s.state = 'skipped';
-            s.text = 'A reboot is no longer recommended.';
-            continue;
-          }
-          if (v.doc.restart.blockers.length) {
-            s.state = 'skipped';
-            s.text = `A reboot is not safe: ${v.doc.restart.blockers.length} blocker(s).`;
-            continue;
-          }
-          const reply = await daemonCall(r.host.id, { op: 'reboot', verdict_id: v.id });
-          if (reply.kind === 'accepted') s.jobId = reply.job_id;
-          await r.view.refreshLight();
-        } catch (e) {
-          fail(s, e);
-        }
-      }
-    }
-    live.done = true;
+    const items: Item[] = everyone.map(({ r, e }) => ({
+      host: r.host.id,
+      name: r.host.name,
+      ok: e.ok,
+      reason: e.reason,
+      meta: {
+        fresh: r.freshness === 'missing',
+        installPolicy: /update-clean 3\./.test(r.facts.engine),
+        daemonHost: r.facts.daemonHost,
+        uptimeBefore: r.status?.facts?.uptime_since ?? '',
+      },
+    }));
+    void bulk.saveLimits(kind, chosenLimits.maxParallel, chosenLimits.stopAfter);
+    bulk.start(kind, items, chosenLimits, onprobe);
   }
 
-  /** A step's state, following its daemon job while there is one. */
-  function shown(s: Step): { state: StepState; text: string } {
-    if (s.jobId && run) {
-      const j = viewFor(s.host).jobs.find((x) => x.id === s.jobId);
-      if (!j) return { state: s.state, text: s.state === 'running' ? 'Started.' : s.text };
-      if (j.state === 'running') return { state: 'running', text: `Running: ${j.summary}` };
-      if (j.state === 'ok' && run.kind === 'shutdown') return { state: 'ok', text: 'Powering off. Turn it back on at the machine or its remote console; this app cannot.' };
-      if (j.state === 'interrupted' && run.kind === 'shutdown') return { state: 'ok', text: 'Powering off.' };
-      if (j.state === 'ok') return { state: 'ok', text: run.kind === 'reboot' ? 'Restart started. The server is coming back; its after-restart tasks run when it does.' : 'Finished.' };
-      if (j.state === 'interrupted' && run.kind === 'reboot') return { state: 'ok', text: 'Restarting.' };
-      return { state: 'failed', text: `The job ${j.state}${j.note ? `: ${j.note}` : ''}. Open the server's Activity tab for the log.` };
-    }
-    if (s.state === 'running' && run?.kind === 'daemon' && progress[s.host]) return { state: 'running', text: progress[s.host] };
-    return { state: s.state, text: s.text };
-  }
-
-  // While jobs started from here run, ask for their state often so the list follows them.
-  $effect(() => {
-    if (!run) return;
-    const ids = run.steps.filter((s) => s.jobId).map((s) => s.host);
-    if (!ids.length) return;
-    const t = setInterval(() => ids.forEach((id) => void viewFor(id).refreshLight()), 2000);
-    return () => clearInterval(t);
-  });
-
-  const MARK: Record<StepState, string> = { queued: '…', running: '↻', ok: '✓', failed: '✕', skipped: '–' };
   const FRESH_TEXT: Record<DaemonFreshness, string> = { checking: 'Checking…', current: 'Up to date', outdated: 'Update available', stopped: 'Not running', missing: 'Not installed', unknown: '' };
-  const closeRun = () => (run = null);
-  const working = $derived(!!run && !run.done);
+  const working = $derived(bulk.working);
+
+  // ---- the summary ----
+  const sum = $derived(summarize(rows.map((r) => r.status), rows.length));
+  const SEGMENTS = $derived([
+    { key: 'down', n: sum.down, label: 'unreachable' },
+    { key: 'restart', n: sum.restart, label: 'need a restart' },
+    { key: 'updates', n: sum.updates, label: 'have updates' },
+    { key: 'ok', n: sum.ok, label: 'up to date' },
+    { key: 'pending', n: sum.pending, label: 'checking' },
+  ].filter((s) => s.n > 0));
+  const issues = $derived(
+    fleetIssues(rows.map((r) => ({ host: r.host.id, name: r.host.name, local: r.host.local, excluded: r.excluded, status: r.status, restart: r.restart, freshness: r.freshness, busyItems: r.report.items.length }))),
+  );
+  let allIssues = $state(false);
+  const shownIssues = $derived(allIssues ? issues : issues.slice(0, 6));
+  const newest = $derived(Math.max(0, ...rows.map((r) => r.status?.checked_at ?? 0)));
+  const headline = $derived(
+    totals.hosts === 0
+      ? 'No servers yet.'
+      : issues.filter((i) => i.tone !== 'info').length === 0
+        ? 'Everything is in order.'
+        : `${issues.filter((i) => i.tone !== 'info').length} thing${issues.filter((i) => i.tone !== 'info').length === 1 ? '' : 's'} need${issues.filter((i) => i.tone !== 'info').length === 1 ? 's' : ''} you.`,
+  );
 </script>
 
 <div class="page">
   <header class="top">
     <div>
       <h2>Fleet</h2>
-      <p class="lead">How every server is doing right now, and the actions you can run on several at once.</p>
+      <p class="lead">{headline}{newest ? ` Last checked ${ago(newest, now)}.` : ''}</p>
     </div>
-    <button class="secondary" onclick={onaccounts}>Accounts…</button>
+    <div class="head-actions">
+      <button class="secondary" onclick={onrefresh} disabled={refreshing}>{refreshing ? 'Checking…' : 'Check all now'}</button>
+      <button class="secondary" onclick={onaccounts}>Accounts…</button>
+    </div>
   </header>
 
-  <section class="tiles" aria-label="Fleet summary">
-    <div class="tile" class:bad={totals.reachable < totals.hosts}>
-      <span class="n">{totals.reachable}<small>/{totals.hosts}</small></span>
-      <span class="l">reachable</span>
+  <section class="overview" aria-label="Fleet overview">
+    <div class="panel">
+      <h3 class="eyebrow">Fleet health</h3>
+      {#if SEGMENTS.length}
+        <div class="status-bar" role="img" aria-label={SEGMENTS.map((s) => `${s.n} ${s.label}`).join(', ')}>
+          {#each SEGMENTS as s (s.key)}<span class="seg {s.key}" style:flex-grow={s.n} title="{s.n} {s.label}"></span>{/each}
+        </div>
+        <ul class="legend">
+          {#each SEGMENTS as s (s.key)}<li><i class={s.key}></i><b>{s.n}</b> {s.label}</li>{/each}
+        </ul>
+      {:else}
+        <p class="muted">No servers yet.</p>
+      {/if}
+      <section class="tiles" aria-label="Fleet summary">
+        <div class="tile" class:warn={totals.updates > 0}>
+          <span class="n">{totals.updates}</span>
+          <span class="l">updates waiting{totals.security ? ` · ${totals.security} security` : ''}</span>
+        </div>
+        <div class="tile" class:warn={totals.needRestart > 0}>
+          <span class="n">{totals.needRestart}</span>
+          <span class="l">{totals.needRestart === 1 ? 'needs' : 'need'} a restart</span>
+        </div>
+        <div class="tile" class:warn={totals.daemonsOutdated + totals.daemonsMissing > 0}>
+          <span class="n">{totals.daemonsCurrent}<small>/{remoteCount}</small></span>
+          <span class="l">daemons current{totals.daemonsOutdated ? ` · ${totals.daemonsOutdated} to update` : ''}{totals.daemonsMissing ? ` · ${totals.daemonsMissing} missing` : ''}</span>
+        </div>
+        <div class="tile" class:warn={sudoReady < remoteCount}>
+          <span class="n">{sudoReady}<small>/{remoteCount}</small></span>
+          <span class="l">with a saved sudo password</span>
+        </div>
+      </section>
     </div>
-    <div class="tile" class:warn={totals.updates > 0}>
-      <span class="n">{totals.updates}</span>
-      <span class="l">updates waiting{totals.security ? ` · ${totals.security} security` : ''}</span>
-    </div>
-    <div class="tile" class:warn={totals.needRestart > 0}>
-      <span class="n">{totals.needRestart}</span>
-      <span class="l">{totals.needRestart === 1 ? 'needs' : 'need'} a restart</span>
-    </div>
-    <div class="tile" class:warn={totals.daemonsOutdated + totals.daemonsMissing > 0}>
-      <span class="n">{totals.daemonsCurrent}<small>/{remoteCount}</small></span>
-      <span class="l">daemons current{totals.daemonsOutdated ? ` · ${totals.daemonsOutdated} to update` : ''}{totals.daemonsMissing ? ` · ${totals.daemonsMissing} missing` : ''}</span>
-    </div>
-    <div class="tile" class:warn={totals.busy > 0}>
-      <span class="n">{totals.busy}</span>
-      <span class="l">{totals.busy === 1 ? 'server is' : 'servers are'} busy</span>
-    </div>
-    <div class="tile" class:warn={sudoReady < remoteCount}>
-      <span class="n">{sudoReady}<small>/{remoteCount}</small></span>
-      <span class="l">with a saved sudo password</span>
+
+    <div class="panel">
+      <h3 class="eyebrow">Needs you {#if issues.length}<span class="muted">· {issues.length}</span>{/if}</h3>
+      {#if issues.length === 0}
+        <p class="calm"><span aria-hidden="true">✓</span> Nothing needs a person right now.</p>
+      {:else}
+        <ul class="issues">
+          {#each shownIssues as i, n (i.host + i.text + n)}
+            <li>
+              <span class="dot {i.tone}" aria-hidden="true"></span>
+              <button class="link" onclick={() => onselect(i.host, i.go)}>{i.name}</button>
+              <span>{i.text}</span>
+              <span class="sr">{i.tone === 'down' ? 'Urgent' : i.tone === 'warn' ? 'Needs attention' : 'For information'}</span>
+            </li>
+          {/each}
+        </ul>
+        {#if issues.length > 6}<button class="link small" onclick={() => (allIssues = !allIssues)}>{allIssues ? 'Show fewer' : `Show ${issues.length - 6} more`}</button>{/if}
+      {/if}
     </div>
   </section>
 
   <section class="actions" aria-label="Actions on selected servers">
     <div class="pick" role="group" aria-label="Select servers">
       <span class="muted small">Select</span>
-      <button class="chip" onclick={() => selectWhere(() => true)}>All</button>
-      <button class="chip" onclick={() => selectWhere((r) => r.facts.updates > 0)}>With updates</button>
-      <button class="chip" onclick={() => selectWhere((r) => r.restart === 'reboot')}>Needing a restart</button>
+      <button class="chip" onclick={() => selectWhere((r) => !r.excluded)}>All</button>
+      <button class="chip" onclick={() => selectWhere((r) => r.facts.updates > 0 && !r.excluded)}>With updates</button>
+      <button class="chip" onclick={() => selectWhere((r) => r.restart === 'reboot' && !r.excluded)}>Needing a restart</button>
       <button class="chip" onclick={() => selectWhere((r) => r.freshness === 'outdated')}>Old daemon</button>
       <button class="chip" onclick={() => (sel = {})} disabled={chosen.length === 0}>None</button>
     </div>
     <div class="do">
       <span class="muted small">{chosen.length} selected</span>
-      <button disabled={chosen.length === 0 || working} onclick={() => (confirming = 'daemon')}>Install / update daemon</button>
-      <button disabled={chosen.length === 0 || working} onclick={() => (confirming = 'updates')}>Install updates</button>
-      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => (confirming = 'reboot')}>Restart…</button>
-      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => (confirming = 'shutdown')}>Shut down…</button>
+      <button disabled={chosen.length === 0 || working} onclick={() => ask('daemon')}>Install / update daemon</button>
+      <button disabled={chosen.length === 0 || working} onclick={() => ask('updates')}>Install updates</button>
+      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => ask('reboot')}>Restart…</button>
+      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => ask('shutdown')}>Shut down…</button>
     </div>
   </section>
 
-  {#if run}
-    <section class="run" aria-label="{run.title} progress" aria-live="polite">
-      <header>
-        <h3>{run.title}</h3>
-        <span class="muted small">{run.done ? (run.kind === 'daemon' ? 'Finished.' : 'Sent. The jobs run on the servers; this list follows them.') : 'Working…'}</span>
-        <button class="secondary" onclick={closeRun} disabled={!run.done}>Dismiss</button>
-      </header>
-      <ul>
-        {#each run.steps as s (s.host)}
-          {@const v = shown(s)}
-          <li class={v.state}>
-            <span class="mark" aria-hidden="true">{MARK[v.state]}</span>
-            <button class="link" onclick={() => onselect(s.host)}>{s.name}</button>
-            <span class="what">{v.text}</span>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
+  <RunPanel onselect={(id) => onselect(id)} />
 
   <div class="grid" role="table" aria-label="Servers">
     <div class="g head" role="row">
@@ -353,13 +288,15 @@
       <span class="c-mem" role="columnheader">Memory</span>
       <span role="columnheader">Needs</span>
       <span class="c-acct" role="columnheader">sudo account</span>
+      <span class="c-bulk" role="columnheader">Bulk actions</span>
     </div>
     {#each rows as r (r.host.id)}
-      <div class="g" role="row" class:picked={sel[r.host.id]}>
+      <div class="g" role="row" class:picked={sel[r.host.id]} class:out={r.excluded}>
         <span role="cell"><input type="checkbox" aria-label="Select {r.host.name}" bind:checked={sel[r.host.id]} /></span>
         <span class="srv" role="cell">
           <button class="link name" onclick={() => onselect(r.host.id)}>{r.host.name}</button>
           <span class="muted small">{r.host.local ? 'this device' : `${r.host.role ? `${r.host.role} · ` : ''}${r.host.addresses.find((a) => a.enabled)?.addr ?? ''}`}</span>
+          {#if r.excluded}<span class="badge-out">left out of bulk actions</span>{/if}
         </span>
         <span role="cell"><StatusPill level={r.level} /></span>
         <span class="dmn" role="cell">
@@ -376,9 +313,9 @@
             <span class:hot={r.cores && r.load1 / r.cores >= 0.8}>{r.load1.toFixed(1)}</span>{#if r.cores}<span class="muted small"> / {r.cores}</span>{/if}
           {:else}–{/if}
         </span>
-        <span role="cell">
+        <span role="cell" title={r.diskMount ? `Fullest disk: ${r.diskMount}` : undefined}>
           {#if r.disk !== null}
-            <span class="bar" role="meter" aria-label="Disk used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={r.disk}><span class="fill {gaugeTone(r.disk)}" style:width="{r.disk}%"></span></span>
+            <span class="bar" role="meter" aria-label="Fullest disk used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={r.disk}><span class="fill {gaugeTone(r.disk)}" style:width="{r.disk}%"></span></span>
             <span class="small">{r.disk}%</span>
           {:else}–{/if}
         </span>
@@ -405,6 +342,10 @@
           {:else if r.sudo}<span class:warn={!r.sudo.has_password} title={r.sudo.has_password ? 'Password saved in the keyring' : 'No password saved'}>{r.sudo.label}{r.sudo.has_password ? ' ✓' : ' (no password)'}</span>
           {:else}<button class="link small" onclick={onaccounts}>Choose…</button>{/if}
         </span>
+        <span class="c-bulk" role="cell">
+          {#if r.host.local}<span class="muted">–</span>
+          {:else}<button class="link toggle" title={r.excluded ? 'Include this server in bulk updates, restarts and shutdowns again' : 'Leave this server out of bulk updates, restarts and shutdowns (it stays listed and monitored)'} onclick={() => bulk.setExcluded(r.host.id, !r.excluded)}>{r.excluded ? 'Include' : 'Leave out'}</button>{/if}
+        </span>
       </div>
     {/each}
   </div>
@@ -412,8 +353,8 @@
 
 <ConfirmDialog
   open={confirming !== null}
-  title={confirming === 'daemon' ? 'Install or update the daemon' : confirming === 'updates' ? 'Install updates' : confirming === 'shutdown' ? 'Shut down servers' : 'Restart servers'}
-  confirmLabel={confirming === 'daemon' ? `Install on ${doing.length}` : confirming === 'updates' ? `Install on ${doing.length}` : confirming === 'shutdown' ? `Shut down ${doing.length}` : `Restart ${doing.length}`}
+  title={confirming ? KIND_TITLE[confirming] : ''}
+  confirmLabel={confirming === 'daemon' || confirming === 'updates' ? `Install on ${doing.length}` : confirming === 'shutdown' ? `Shut down ${doing.length}` : `Restart ${doing.length}`}
   danger={confirming === 'reboot' || confirming === 'shutdown'}
   typeToConfirm={(confirming === 'reboot' || confirming === 'shutdown') && doing.length ? typed : ''}
   blockedReason={doing.length === 0 ? 'None of the selected servers can take part. See why below.' : ''}
@@ -421,17 +362,31 @@
   oncancel={() => (confirming = null)}
 >
   {#if confirming === 'daemon'}
-    <p>Installs the daemon this app carries{bundleVersion ? ` (v${bundleVersion})` : ''} on each server below, one at a time, using the sudo password saved for it: a new install where it is missing, an update where it is old. Existing files are replaced and the daemon restarts; nothing else changes, and each server's policy and tasks are kept. The 3.x update engine is never installed from here.</p>
+    <p>Installs the daemon this app carries{bundleVersion ? ` (v${bundleVersion})` : ''} on each server below, using the sudo password saved for it: a new install where it is missing, an update where it is old. Existing files are replaced and the daemon restarts; nothing else changes, and each server's policy and tasks are kept. The 3.x update engine is never installed from here.</p>
   {:else if confirming === 'updates'}
-    <p>Asks each server's daemon to install every waiting update, at the same time. Each is a job on that server that you can watch in its Activity tab. Nothing is restarted.</p>
+    <p>Asks each server's daemon to install every waiting update. Each is a job on that server that you can watch in its Activity tab, and this page follows each one to the end. Nothing is restarted.</p>
   {:else if confirming === 'shutdown'}
     <p><b>This powers the servers off.</b> They stay off until someone turns them on at the machine, from a remote console, or with wake-on-LAN: this app cannot start them again.</p>
     <p>Each server runs its own <b>before-restart tasks</b> first (virtual machines are shut down neatly and never forced), then powers off. No after-restart tasks run. A server refuses while packages are being installed or its busy rules block it.</p>
     {#if vmNote}<p>{vmNote} of them shut their virtual machines down neatly first.</p>{/if}
   {:else if confirming === 'reboot'}
-    <p>Each server runs its own <b>before-restart tasks</b>, restarts, and then runs its <b>after-restart tasks</b>. A busy server whose rules block restarts refuses.</p>
+    <p>Each server runs its own <b>before-restart tasks</b>, restarts, and then runs its <b>after-restart tasks</b>. This page waits for each one to come back, with a new boot time and its after-restart tasks finished, before it counts as done. A busy server whose rules block restarts refuses.</p>
     {#if vmNote}<p>{vmNote} of them shut their virtual machines down neatly first (never forced).</p>{/if}
   {/if}
+
+  {#if confirming && doing.length}
+    <fieldset class="limits">
+      <legend>Pace and safety</legend>
+      <label>Work on up to <input type="number" min="1" max="8" bind:value={limits.maxParallel} aria-label="Servers at a time" /> server{limits.maxParallel === 1 ? '' : 's'} at a time</label>
+      <label>Stop starting new servers after <input type="number" min="0" max="50" bind:value={limits.stopAfter} aria-label="Failures before stopping" /> failure{limits.stopAfter === 1 ? '' : 's'} <span class="muted small">(0 = never)</span></label>
+      {#if confirming === 'reboot'}
+        <label>Wait up to <input type="number" min="1" max="120" bind:value={limits.backMinutes} aria-label="Minutes to wait for a server to come back" /> minutes for each server to come back</label>
+      {/if}
+      {#if together}<p class="warnline small">More than one at a time can take several servers offline together. One at a time is the safe default.</p>{/if}
+      <p class="muted small">Servers already under way are never interrupted by the breaker or by Stop; they are left to finish. Your choice is remembered for next time.</p>
+    </fieldset>
+  {/if}
+
   {#if doing.length}
     <p class="lbl">Will run on {doing.length}:</p>
     <ul>
@@ -513,9 +468,6 @@
   .tile.warn .n {
     color: var(--restart);
   }
-  .tile.bad .n {
-    color: var(--down);
-  }
   .actions {
     display: flex;
     flex-wrap: wrap;
@@ -562,12 +514,12 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  button.secondary {
+  button.secondary:not(.chip):not(.link) {
     background: transparent;
     color: var(--text);
     border-color: var(--border);
   }
-  button.warnbtn {
+  button.warnbtn:not(.chip):not(.link) {
     background: var(--restart);
     border-color: var(--restart);
     color: #1a1204;
@@ -589,61 +541,6 @@
   button.link:hover {
     text-decoration: underline;
   }
-  .run {
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    background: var(--surface);
-    padding: 0.7rem 0.9rem;
-  }
-  .run header {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-    margin-bottom: 0.5rem;
-  }
-  .run h3 {
-    margin: 0;
-    font-size: 0.95rem;
-  }
-  .run header .secondary {
-    margin-left: auto;
-  }
-  .run ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-  }
-  .run li {
-    display: grid;
-    grid-template-columns: 1.4rem 10rem minmax(0, 1fr);
-    gap: 0.5rem;
-    align-items: baseline;
-    font-size: 0.9rem;
-  }
-  .run .mark {
-    font-weight: 700;
-    text-align: center;
-  }
-  .run li.ok .mark {
-    color: var(--ok);
-  }
-  .run li.failed .mark {
-    color: var(--down);
-  }
-  .run li.running .mark {
-    color: var(--updates);
-  }
-  .run .what {
-    overflow-wrap: anywhere;
-    color: var(--muted);
-  }
-  .run li.failed .what {
-    color: var(--down);
-  }
-
   .grid {
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -652,7 +549,7 @@
   }
   .g {
     display: grid;
-    grid-template-columns: 2rem minmax(9rem, 1.4fr) 9.5rem minmax(8rem, 1fr) 5.5rem 5.5rem 6.5rem 6.5rem minmax(9rem, 1.3fr) minmax(7rem, 0.9fr);
+    grid-template-columns: 2rem minmax(9rem, 1.4fr) 9.5rem minmax(8rem, 1fr) 5.5rem 5.5rem 6.5rem 6.5rem minmax(9rem, 1.3fr) minmax(7rem, 0.9fr) 5.5rem;
     gap: 0.7rem;
     align-items: center;
     padding: 0.6rem 0.8rem;
@@ -780,5 +677,178 @@
     .needs {
       display: none;
     }
+  }
+
+  .head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .eyebrow {
+    margin: 0 0 0.5rem;
+    font-size: 0.74rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 700;
+  }
+  .overview {
+    display: grid;
+    gap: 0.9rem;
+    align-items: start;
+  }
+  .overview .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 0.9rem;
+  }
+  @container (min-width: 60rem) {
+    .overview {
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    }
+  }
+  .panel {
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .status-bar {
+    display: flex;
+    height: 0.8rem;
+    gap: 2px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--surface-2);
+  }
+  .seg {
+    min-width: 0.6rem;
+  }
+  .seg.down {
+    background: var(--down);
+  }
+  .seg.restart {
+    background: var(--restart);
+  }
+  .seg.updates {
+    background: var(--updates);
+  }
+  .seg.ok {
+    background: var(--ok);
+  }
+  .seg.pending {
+    background: var(--loading);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1rem;
+    margin: 0.6rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.86rem;
+  }
+  .legend i {
+    display: inline-block;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 3px;
+    margin-right: 0.35rem;
+  }
+  .legend i.down {
+    background: var(--down);
+  }
+  .legend i.restart {
+    background: var(--restart);
+  }
+  .legend i.updates {
+    background: var(--updates);
+  }
+  .legend i.ok {
+    background: var(--ok);
+  }
+  .legend i.pending {
+    background: var(--loading);
+  }
+  .issues {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .issues li {
+    display: grid;
+    grid-template-columns: 0.6rem minmax(5rem, 9rem) minmax(0, 1fr) auto;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--border);
+    font-size: 0.9rem;
+  }
+  .issues li:first-child {
+    border-top: 0;
+  }
+  .dot {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    background: var(--updates);
+  }
+  .dot.down {
+    background: var(--down);
+  }
+  .dot.warn {
+    background: var(--restart);
+  }
+  .calm {
+    margin: 0;
+    color: var(--ok);
+  }
+  .limits {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.8rem 0;
+    padding: 0.6rem 0.8rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .limits legend {
+    padding: 0 0.4rem;
+    font-weight: 600;
+  }
+  .limits label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .limits input {
+    width: 4.2rem;
+    padding: 0.3rem 0.5rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  .toggle {
+    font-size: 0.82rem;
+  }
+  .paused {
+    color: var(--muted);
+  }
+  .g.out {
+    opacity: 0.62;
+  }
+  .badge-out {
+    align-self: flex-start;
+    margin-top: 0.15rem;
+    padding: 0 0.5rem;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 600;
   }
 </style>

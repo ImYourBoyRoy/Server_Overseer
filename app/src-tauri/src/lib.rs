@@ -1,6 +1,7 @@
 //! Server Overseer GUI v0: a read-only fleet view. No command here changes any machine.
 
 mod accounts;
+mod bulkstate;
 mod connect;
 mod daemon;
 mod discover;
@@ -23,6 +24,45 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
+
+/// Past bulk runs, newest first (a run saved as running is reported as interrupted).
+#[tauri::command]
+fn history_load() -> Result<Vec<serde_json::Value>, String> {
+    bulkstate::history_load()
+}
+
+/// Add or replace one bulk run record. The window saves a run as it progresses.
+#[tauri::command]
+fn history_save(run: serde_json::Value) -> Result<(), String> {
+    bulkstate::history_save(run)
+}
+
+#[tauri::command]
+fn history_clear() -> Result<(), String> {
+    bulkstate::history_clear()
+}
+
+/// Which servers are left out of bulk actions, and the limits chosen for each kind of run.
+#[tauri::command]
+fn bulk_prefs() -> Result<bulkstate::Prefs, String> {
+    bulkstate::prefs_load()
+}
+
+#[tauri::command]
+fn bulk_set_excluded(id: String, excluded: bool) -> Result<bulkstate::Prefs, String> {
+    bulkstate::set_excluded(&id, excluded)
+}
+
+#[tauri::command]
+fn bulk_set_limits(kind: String, limits: bulkstate::Limits) -> Result<bulkstate::Prefs, String> {
+    bulkstate::set_limits(&kind, limits)
+}
+
+/// Copy the app's own settings (not passwords) to a private backup folder and say where it is.
+#[tauri::command]
+fn settings_backup() -> Result<String, String> {
+    bulkstate::backup()
+}
 
 /// The host list from Server_Manager's inventory, plus this device.
 #[tauri::command]
@@ -325,6 +365,13 @@ pub fn run() {
         .manage(Daemons::default())
         .invoke_handler(tauri::generate_handler![
             list_hosts,
+            history_load,
+            history_save,
+            history_clear,
+            bulk_prefs,
+            bulk_set_excluded,
+            bulk_set_limits,
+            settings_backup,
             probe_host,
             daemon_call,
             service_protection,

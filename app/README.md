@@ -7,11 +7,18 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
 
 ## The fleet pages
 
-- **Fleet overview:** one row per server: health, daemon version and whether a newer one is available, uptime, load
-  against cores, disk, memory, what it needs and which sudo account it uses. Select servers for bulk actions:
+- **Fleet overview:** a health bar, a "needs you" list (unreachable, full disks, failed services, restarts, security
+  updates) and one row per server: health, daemon version and whether a newer one is available, uptime, load against
+  cores, fullest disk, memory, what it needs and which sudo account it uses. Select servers for bulk actions:
   install or update the daemon (installs it where missing), install updates, restart, shut down. Restart and shut
-  down need a typed confirmation, and each server follows its own before/after-restart tasks and busy rules. The
-  bulk actions have only been tested against fakes, not on real hosts.
+  down need a typed confirmation, and each server follows its own before/after-restart tasks and busy rules.
+- **Runs:** every bulk action is a tracked run. Choose how many servers are worked on at once (1 to 8; a restart
+  defaults to one at a time) and after how many failures to stop starting new ones; servers already under way are
+  never interrupted. Each server's job is followed to the end; a restart counts as done only when the server
+  answers again with a new boot time and its after-restart tasks have finished. A run stays on the page (even when
+  you open a server) until dismissed, and every run is kept under **Past runs** (newest 200). "Leave out" removes a
+  server from bulk actions without removing it; "Back up app settings" copies the settings files (not passwords).
+  The bulk actions have only been tested against fakes and a mock host, not on real hosts.
 - **Accounts:** save user names and sudo passwords. Passwords live only in the system keyring (Secret Service on
   Linux), never in a file, log or argument, and are never returned to the window. One account can serve every
   server or be assigned per server, for SSH user name and/or sudo. SSH sign-in itself stays key-based.

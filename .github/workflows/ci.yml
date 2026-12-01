@@ -77,6 +77,31 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --lib
 
+  dependencies:
+    name: dependency audit (cargo deny, pnpm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Vulnerabilities, yanked crates, licenses outside deny.toml and unknown registries fail this job.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: Cargo.toml
+          command: check
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: app/src-tauri/Cargo.toml
+          command: check
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      # Production dependencies only: the build tools are not shipped.
+      - run: pnpm audit --prod --audit-level high
+        working-directory: app
+
   python:
     name: Python reference and fleet policy tests
     runs-on: ubuntu-latest

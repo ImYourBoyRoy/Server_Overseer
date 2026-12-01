@@ -743,6 +743,8 @@ export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown';
 
 export interface BulkFacts {
   local: boolean;
+  /** Left out of bulk actions by the person (it stays listed and monitored). */
+  excluded?: boolean;
   /** Daemon availability as the window knows it. */
   availability: string;
   freshness: DaemonFreshness;
@@ -771,6 +773,7 @@ export interface Eligibility {
 /** Whether a host can take part in a bulk action, and why not. The daemon and installer re-check everything. */
 export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
   if (f.local) return { ok: false, reason: kind === 'daemon' ? 'This is the device the app runs on. Update it from a terminal.' : 'This is the device the app runs on.' };
+  if (f.excluded && kind !== 'daemon') return { ok: false, reason: 'Left out of bulk actions. Turn it back on in the fleet list.' };
   if (kind === 'daemon') {
     if (!f.sudoAccount) return { ok: false, reason: 'No sudo account is chosen for this server.' };
     if (f.sudoAccount.username !== f.signInUser) return { ok: false, reason: `The sudo account is for ${f.sudoAccount.username}, but the app signs in as ${f.signInUser}.` };
@@ -824,4 +827,87 @@ export function fleetTotals(rows: { status: HostStatus | undefined; freshness: D
     if (r.busy > 0) t.busy += 1;
   }
   return t;
+}
+
+// ---- the fleet's attention feed -----------------------------------------------------------------------------
+
+export interface FleetIssue {
+  host: string;
+  name: string;
+  tone: 'down' | 'warn' | 'info';
+  text: string;
+  /** Where "Open" goes on that host. */
+  go: TabId;
+}
+
+export interface FleetIssueInput {
+  host: string;
+  name: string;
+  local: boolean;
+  excluded: boolean;
+  status: HostStatus | undefined;
+  restart: 'none' | 'restart-services' | 'reboot';
+  freshness: DaemonFreshness;
+  busyItems: number;
+}
+
+const plural1 = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What across the fleet needs a person, most urgent first: unreachable, then full disks and failed services, then
+ * restarts and security updates, then the rest. Quiet hosts contribute nothing. */
+export function fleetIssues(rows: FleetIssueInput[]): FleetIssue[] {
+  const out: FleetIssue[] = [];
+  for (const r of rows) {
+    const s = r.status;
+    if (!s) continue;
+    const add = (tone: FleetIssue['tone'], text: string, go: TabId) => out.push({ host: r.host, name: r.name, tone, text, go });
+    if (!s.ok) {
+      add('down', 'Cannot be reached.', 'connection');
+      continue;
+    }
+    const full = fullestDisk(s);
+    if (full && full.percent >= 90) add(full.percent >= 95 ? 'down' : 'warn', `${full.mount === '/' ? 'The root disk' : `The disk at ${full.mount}`} is ${full.percent}% full.`, 'overview');
+    const failed = s.services.filter((x) => x.active === 'failed').length;
+    if (failed) add('down', `${plural1(failed, 'service has', 'services have')} failed.`, 'services');
+    if (r.restart === 'reboot') add('warn', 'A restart is recommended.', 'overview');
+    const security = s.updates.filter((u) => isSecurityRepo(u.repo)).length;
+    if (security) add('warn', `${plural1(security, 'security update is', 'security updates are')} waiting.`, 'updates');
+    if (!r.local && (r.freshness === 'outdated' || r.freshness === 'missing')) add('info', r.freshness === 'missing' ? 'The daemon is not installed.' : 'The daemon can be updated.', 'overview');
+    if (r.excluded) add('info', 'Left out of bulk actions.', 'overview');
+  }
+  const rank = { down: 0, warn: 1, info: 2 } as const;
+  return out.map((v, i) => ({ v, i })).sort((a, b) => rank[a.v.tone] - rank[b.v.tone] || a.i - b.i).map((x) => x.v);
+}
+
+// ---- stopping guests cleanly: the two hooks (docs/HOST_SHUTDOWN.md) ------------------------------------------
+
+export const GUEST_HOOKS = { stop: 'stop-guests', guard: 'guard-guests-off' } as const;
+
+export interface GuestHookState {
+  stopInstalled: boolean;
+  guardInstalled: boolean;
+  /** An enabled before-restart task already runs each hook. */
+  stopTask: boolean;
+  guardTask: boolean;
+  /** Both hooks are installed and not yet in the policy, so the one-click setup applies. */
+  canAdd: boolean;
+  /** Both are installed and in the policy, the guard after the stop. */
+  ready: boolean;
+}
+
+export function guestHookState(hooks: string[], p: Policy | null): GuestHookState {
+  const before = p?.before_reboot ?? [];
+  const idx = (name: string) => before.findIndex((t) => t.enabled && t.action.kind === 'run_hook' && t.action.name === name);
+  const stopI = idx(GUEST_HOOKS.stop);
+  const guardI = idx(GUEST_HOOKS.guard);
+  const stopInstalled = hooks.includes(GUEST_HOOKS.stop);
+  const guardInstalled = hooks.includes(GUEST_HOOKS.guard);
+  return {
+    stopInstalled,
+    guardInstalled,
+    stopTask: stopI >= 0,
+    guardTask: guardI >= 0,
+    canAdd: stopInstalled && guardInstalled && (stopI < 0 || guardI < 0),
+    ready: stopInstalled && guardInstalled && stopI >= 0 && guardI > stopI,
+  };
 }

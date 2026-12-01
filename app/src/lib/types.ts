@@ -523,3 +523,8 @@ export interface AccountInput {
   password?: string | null;
   clear_password: boolean;
 }
+
+export interface BulkPrefs {
+  excluded: string[];
+  limits: Record<string, { max_parallel: number; stop_after: number }>;
+}

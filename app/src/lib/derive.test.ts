@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
+import { guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
 import type { HostStatus } from './types.ts';
 import type { BulkFacts } from './derive.ts';
 
@@ -472,4 +472,42 @@ test('an idle update helper is not a running update, a real run is', () => {
   const real = status({ procs: [{ name: 'unattended-upgrade', count: 1 }] });
   const item = busyReport(real, DEFAULT_RULES, null).items.find((i) => i.kind === 'update');
   assert.equal(item?.detail, 'unattended-upgrade');
+});
+
+test('the fleet feed lists what needs a person, most urgent first, and says nothing about quiet hosts', () => {
+  const row = (host: string, over: Partial<Parameters<typeof fleetIssues>[0][0]> = {}) => ({ host, name: host, local: false, excluded: false, status: status(), restart: 'none' as const, freshness: 'current' as const, busyItems: 0, ...over });
+  const full = status({ disks: [{ device: '/dev/x', fstype: 'ext4', mount: '/srv/data', size_bytes: 1, used_bytes: 1, avail_bytes: 0, percent: 96 }] });
+  const feed = fleetIssues([
+    row('quiet'),
+    row('needs-restart', { restart: 'reboot' }),
+    row('offline', { status: status({ ok: false, facts: null }) }),
+    row('filling', { status: full }),
+    row('old-daemon', { freshness: 'outdated' }),
+    row('paused', { excluded: true }),
+    row('pending', { status: undefined }),
+  ]);
+  assert.deepEqual(feed.map((f) => `${f.host}:${f.tone}`), ['offline:down', 'filling:down', 'needs-restart:warn', 'old-daemon:info', 'paused:info']);
+  assert.equal(feed[1].text, 'The disk at /srv/data is 96% full.');
+  assert.equal(feed[0].go, 'connection');
+  assert.deepEqual(fleetIssues([row('quiet')]), []);
+});
+
+test('a server left out of bulk actions is never eligible except for the daemon itself', () => {
+  const f = { local: false, excluded: true, availability: 'ready', freshness: 'current', signInUser: 'a', sudoAccount: { label: 'x', username: 'a', has_password: true }, updates: 3, restart: 'reboot', blockers: 0, busyBlocking: false, daemonHost: 'h', vmsRunning: 0, engine: '', shutsVms: false } as BulkFacts;
+  for (const k of ['updates', 'reboot', 'shutdown'] as const) assert.equal(bulkEligibility(k, f).ok, false);
+  assert.equal(bulkEligibility('daemon', f).ok, true);
+  assert.match(bulkEligibility('updates', f).reason, /Left out of bulk actions/);
+  assert.equal(bulkEligibility('updates', { ...f, excluded: false }).ok, true);
+});
+
+test('the guest-shutdown setup needs both hooks installed, the stop first and the guard after it', () => {
+  const task = (id: string, name: string, enabled = true) => ({ id, title: id, note: '', enabled, on_failure: 'stop' as const, action: { kind: 'run_hook' as const, name, timeout_minutes: 10 }, source: 'window', added_by: '', added_at: 0 });
+  const pol = (before: ReturnType<typeof task>[]) => ({ busy: DEFAULT_RULES, before_reboot: before, after_reboot: [] });
+  assert.deepEqual(guestHookState([], pol([])), { stopInstalled: false, guardInstalled: false, stopTask: false, guardTask: false, canAdd: false, ready: false });
+  const both = ['stop-guests', 'guard-guests-off'];
+  assert.equal(guestHookState(both, pol([])).canAdd, true);
+  assert.equal(guestHookState(['stop-guests'], pol([])).canAdd, false, 'one hook is not enough');
+  assert.equal(guestHookState(both, pol([task('a', 'stop-guests'), task('b', 'guard-guests-off')])).ready, true);
+  assert.equal(guestHookState(both, pol([task('b', 'guard-guests-off'), task('a', 'stop-guests')])).ready, false, 'the guard must come after the stop');
+  assert.equal(guestHookState(both, pol([task('a', 'stop-guests', false), task('b', 'guard-guests-off')])).canAdd, true, 'a disabled task does not count');
 });

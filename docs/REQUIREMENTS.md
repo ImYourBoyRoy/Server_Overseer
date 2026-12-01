@@ -16,10 +16,10 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 - `crates/` and `deploy/`: the daemon (`overseer-proto`, `overseer-exec`, `overseerd`) and the `overseer` CLI, with a
   static musl bundle and installer. 98 workspace tests, against a fake engine and a recording stand-in for `ssh`.
 - `app/`: the Linux desktop app: Fleet overview, Accounts, per-host Overview, Updates, Services, Network, Running,
-  Rules, Connection and Activity; device manager; bulk actions. 73 backend and 50 frontend tests; one platform.
+  Rules, Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. 79 backend and 71 frontend tests; one platform.
 - `spike/`: build proof for Linux, Android, Windows CLI, macOS CLI (not product features).
 - **Not built:** the Rust update engine, signed device commands and pairing, the MCP server and approval modes,
-  rings and the circuit breaker, update windows and schedules, a central history and notifications, other
+  rings and staged waves, update windows and schedules, desktop and phone notifications, other
   platforms' apps, and any run of the bulk or power actions on real hosts.
 
 ## A. Managing servers (the core ask)
@@ -31,7 +31,7 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 | A3 | Restart services / reboot machine, tracked, with the verdict | DESIGN 4, 8 | **built, not installed**: restart chosen or all restartable services; reboot needs the current verdict id, no blockers and the host name typed |
 | A4 | Thorough staged runs with **emergency stops** when things fail | DESIGN 8 | **partial, built not installed**: Hold and Interrupt (SIGINT then SIGTERM, never SIGKILL), one job at a time, activity log and audit log. "Stop after this stage", rings and the circuit breaker wait for the Rust engine and S4 |
 | A5 | Interact when a prompt blocks, only if the user or agent wants to | DESIGN 9 | **none** |
-| A6 | Graceful VM shutdown before a restart (`vm-shutdown`, never forced) | DESIGN 8 | **none** in the app |
+| A6 | Graceful VM shutdown before a restart (`vm-shutdown`, never forced) | DESIGN 8 | **partial, templates not installed**: the Rules tab checks that the `stop-guests` and `guard-guests-off` hooks are installed and adds both tasks in order; templates in `deploy/hooks/`, order in `docs/HOST_SHUTDOWN.md`. The in-guest shutdown itself runs from the hook on the host, never from the app. Not yet rehearsed on a guest |
 | A7 | Configs associated with the machine, stored on every device; policy editor with diff | DESIGN 7 | **none** |
 
 ## What the window shows today, for every host (no daemon needed)
@@ -58,10 +58,10 @@ system facts, and a connection test per address. Verified against the four real 
 | C6 | A **fleet overview dashboard**: basic health of each server, daemon version, uptime and more | owner, 2026-11-30 | **built**: Fleet page (the default view): totals (reachable, updates, restarts, daemons current/old/missing, busy, saved sudo passwords) and one row per server with health, daemon version and whether a newer one is available, uptime, load against cores, disk, memory, what it needs, and its sudo account |
 | C7 | **Bulk actions**: update all, update the daemon on all, restart all, shut down all; each server follows its own before/after-reboot tasks held on the server | owner, 2026-11-30 | **built, fakes only**: select servers and **install or update the daemon** (installs it where missing; one at a time, saved sudo password; never installs the 3.x engine, which stays paused by the owner), **install updates** (all at once, one daemon job per server) and **restart** (typed confirmation; each server's own policy and tasks run; busy servers whose rules block it refuse). **Shut down** powers hosts off through a new typed `Shutdown` operation: the host name must match the machine's own, before-restart tasks run first, and it refuses while the package manager works or VMs would be cut off (never forced); no after-restart tasks are armed. Typed confirmation; the app cannot turn a host back on. Live per-server results. No real bulk run or real power-off has been tried |
 | C1 | Choose the **wave coordinator** from any configured device in the app | DESIGN 6 | **none** |
-| C2 | Updates in **parallel** (rings, max parallel) | DESIGN 6 | **none** |
-| C3 | **Disable** machines from updates without removing them | DESIGN 6 | **none** |
+| C2 | Updates in **parallel** (rings, max parallel) | DESIGN 6 | **partial, built not run on real hosts**: a bounded pool (1 to 8 servers at a time, chosen per kind of run and remembered); each server's job is followed to the end. Rings and waves are not built |
+| C3 | **Disable** machines from updates without removing them | DESIGN 6 | **built**: "Leave out" on a server in the fleet list keeps it listed and monitored but out of bulk updates, restarts and shutdowns (saved in `bulk.json`) |
 | C4 | Maintenance windows; groups; compliance view; reports | DESIGN 6 | **partial**: a basic status summary only |
-| C5 | Staged waves with circuit breaker | DESIGN 8 | **none** |
+| C5 | Staged waves with circuit breaker | DESIGN 8 | **partial**: a circuit breaker (stop starting new servers after N failures; servers under way are never interrupted) and Stop. Staged waves and rings are not built |
 
 ## D. Services, ports and code
 
@@ -108,11 +108,11 @@ system facts, and a connection test per address. Verified against the four real 
 |---|---|---|
 | H1 | Automatic checks on every push: Rust tests, format and lint, frontend check and tests, Python tests, and the generic privacy scan | **built**: `.github/workflows/ci.yml` (not yet run on GitHub: there is no remote) |
 | H2 | A scan that keeps the owner's names, hosts and addresses out of tracked files | **built**: `scripts/check-private.sh` reads the owner's git-ignored terms and the app's saved hosts and accounts; CI runs its generic half |
-| H3 | Run the bulk and power flows on a disposable guest before any real fleet | **none**: needs the owner's authorisation on the build host |
+| H3 | Run the bulk and power flows on a disposable guest before any real fleet | **none**: needs the owner's authorisation on the build host. The runner and its waiting logic are tested against scripted fakes and driven end to end against a mock host in a browser only |
 | H4 | Signed daemon bundles and a daemon that updates itself, so a saved sudo password becomes optional | **none**; checksums only today |
-| H5 | A circuit breaker and a "wait until the host is back" check in bulk restart and shut down | **none** (C5 covers rings) |
-| H6 | Central run history, failure notifications, backup or export of the app's settings | **none** |
-| H7 | Cargo and pnpm dependency audit (`cargo audit`, `cargo deny`) and a dependency-update routine | **none** (DESIGN 13 promises it) |
+| H5 | A circuit breaker and a "wait until the host is back" check in bulk restart and shut down | **built**: a restart is done only when the host answers again with a new boot time and its after-restart tasks have finished (timeout 15 min, adjustable); a shutdown only when it stops answering |
+| H6 | Central run history, failure notifications, backup or export of the app's settings | **partial**: every bulk run is recorded as it progresses (newest 200, `history.json`, a run left open by a closed app shows as interrupted) and listed under Past runs; "Back up app settings" copies the settings files (not passwords) to `backups/`. Desktop and phone notifications are not built; failures show on the page and the run stays until dismissed |
+| H7 | Cargo and pnpm dependency audit (`cargo audit`, `cargo deny`) and a dependency-update routine | **built, CI not yet run**: `deny.toml` (advisories, licenses, sources) checked locally on both trees, plus `pnpm audit --prod` in the `dependencies` CI job. Four unmaintained notices are known and not fixable |
 | H8 | Stop a host's guests cleanly (native, in-guest) before a restart, with a guard that refuses while any guest runs | **templates written, not installed**: `deploy/hooks/` and `docs/HOST_SHUTDOWN.md`; needs the owner to install them on the host and rehearse on a disposable guest |
 
 ## How to read the gap

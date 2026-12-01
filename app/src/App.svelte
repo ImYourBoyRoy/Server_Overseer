@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { bundleInfo, insideApp, listHosts, probeHost } from './lib/api.ts';
   import { ago, levelOf, summarize } from './lib/derive.ts';
-  import type { Level } from './lib/derive.ts';
+  import type { Level, TabId } from './lib/derive.ts';
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import FleetDashboard from './lib/FleetDashboard.svelte';
@@ -32,8 +32,11 @@
   let filter = $state<Level | null>(null);
   const shown = $derived(filter ? hosts.filter((h) => levelOf(statuses[h.id], busy[h.id]) === filter) : hosts);
   const noServers = $derived(hosts.length > 0 && hosts.every((h) => h.local));
-  function pickHost(id: string) {
+  /** A tab to open when a host is chosen from the fleet page's "needs you" list; the host remembers its own tab otherwise. */
+  let openTab = $state<TabId | null>(null);
+  function pickHost(id: string, tab?: TabId) {
     selected = id;
+    openTab = tab ?? null;
     mode = 'host';
   }
   const toggle = (l: Level) => (filter = filter === l ? null : l);
@@ -44,6 +47,14 @@
   function failed(id: string, message: string): HostStatus {
     return { id, ok: false, error: message, error_kind: 'other', via: null, tests: [], facts: null, updates: [], services: [], timers: [], ports: [], containers: [], vms: [], own_addresses: [], disks: [], procs: [], busy_cpu: [], sessions: [], restart: null, plan: null, checked_at: Math.round(Date.now() / 1000) };
   }
+
+  /** The status check for one host by id, for pages that wait on a server (a restart, a shutdown). */
+  async function probeById(id: string): Promise<HostStatus> {
+    const host = fleet?.hosts.find((h) => h.id === id);
+    if (host) await refreshHost(host);
+    return statuses[id] ?? failed(id, 'unknown host');
+  }
+  let refreshingAll = $state(false);
 
   async function refreshHost(host: Host) {
     busy[host.id] = true;
@@ -86,7 +97,12 @@
 
   /** Refresh every host that has status checks turned on. A host with them off is only read when asked. */
   async function refreshAll() {
-    await Promise.all(hosts.filter((h) => h.monitor).map(refreshHost));
+    refreshingAll = true;
+    try {
+      await Promise.all(hosts.filter((h) => h.monitor).map(refreshHost));
+    } finally {
+      refreshingAll = false;
+    }
   }
 
   /** Hosts set to refresh on a schedule, checked once a minute. */
@@ -172,12 +188,12 @@
       </nav>
       <main class="pane">
         {#if mode === 'fleet'}
-          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} />
+          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
           <AccountsPage {hosts} onchanged={accountsChanged} />
         {:else if current}
           {#key current.id}
-            <HostDetail host={current} status={statuses[current.id]} busy={!!busy[current.id]} {now} onrefresh={() => refreshHost(current)} oninstall={() => (dialog = { kind: 'install', id: current.id })} onremoved={() => reload()} onchanged={() => reload(current.id)} />
+            <HostDetail host={current} status={statuses[current.id]} busy={!!busy[current.id]} {now} onrefresh={() => refreshHost(current)} oninstall={() => (dialog = { kind: 'install', id: current.id })} onremoved={() => reload()} onchanged={() => reload(current.id)} initialTab={openTab} />
           {/key}
         {/if}
       </main>

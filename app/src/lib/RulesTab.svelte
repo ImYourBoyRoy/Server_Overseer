@@ -2,7 +2,7 @@
   import { rulesReset, rulesSave } from './api.ts';
   import BusyRulesForm from './BusyRulesForm.svelte';
   import type { HostDaemon } from './daemon.svelte.ts';
-  import { DEFAULT_RULES, TASK_KINDS, newAction, slugify, uniqueTaskId } from './derive.ts';
+  import { DEFAULT_RULES, GUEST_HOOKS, TASK_KINDS, guestHookState, newAction, slugify, uniqueTaskId } from './derive.ts';
   import type { TaskKindId } from './derive.ts';
   import TaskRow from './TaskRow.svelte';
   import type { BusyRules, Host, HostStatus, Policy, PolicyTask } from './types.ts';
@@ -129,6 +129,21 @@
 
   const addr = $derived(host.addresses.find((a) => a.enabled)?.addr ?? host.addresses[0]?.addr ?? 'HOST');
 
+  const guest = $derived(guestHookState(view.policy?.hooks ?? [], draft));
+  /** Put the guest-stop hook, then the guard, at the end of the before-reboot list (the ones already there stay). */
+  function addGuestHooks() {
+    if (!draft) return;
+    const taken = [...draft.before_reboot, ...draft.after_reboot].map((t) => t.id);
+    const add = (name: string, title: string, minutes: number, note: string) => {
+      if (draft!.before_reboot.some((t) => t.enabled && t.action.kind === 'run_hook' && t.action.name === name)) return;
+      const id = uniqueTaskId(slugify(title), taken);
+      taken.push(id);
+      draft!.before_reboot.push({ id, title, note, enabled: true, on_failure: 'stop', action: { kind: 'run_hook', name, timeout_minutes: minutes }, source: 'window', added_by: '', added_at: 0 });
+    };
+    add(GUEST_HOOKS.stop, 'Stop the guests from inside', 10, 'Native shutdown of every guest, then wait for libvirt to say shut off. Nothing is forced.');
+    add(GUEST_HOOKS.guard, 'Check every guest is off', 2, 'Refuses the reboot while any guest is still running.');
+  }
+
   let picker = $state<'before' | 'after' | null>(null);
   function pick(phase: 'before' | 'after', kind: TaskKindId) {
     addTask(phase, kind);
@@ -247,7 +262,17 @@ sudo install -m 0755 -o root -g root my-script /etc/overseer/hooks/my-script</pr
         <section class="card" aria-labelledby="guests-h">
           <h3 id="guests-h">Stopping guests cleanly</h3>
           <p class="muted">libvirt's “Shut down virtual machines” sends a power-button press. Windows guests honour it; macOS guests do not, and waiting for them is slow. The reliable way is a native shutdown from inside each guest, run by a hook that calls your guest-shutdown tool, then a check that libvirt shows every guest as <i>shut off</i>. Nothing is ever forced: no <code>virsh destroy</code>, no killing QEMU.</p>
-          <p class="muted">Templates for both hooks, and the order, are in <code>deploy/hooks/</code> and <code>docs/HOST_SHUTDOWN.md</code> in the Server Overseer repository.</p>
+          <ul class="checks">
+            <li class:ok={guest.stopInstalled}><span aria-hidden="true">{guest.stopInstalled ? '✓' : '○'}</span> <code>{GUEST_HOOKS.stop}</code> hook {guest.stopInstalled ? 'is installed' : 'is not installed'}{#if guest.stopTask} · in the policy{/if}</li>
+            <li class:ok={guest.guardInstalled}><span aria-hidden="true">{guest.guardInstalled ? '✓' : '○'}</span> <code>{GUEST_HOOKS.guard}</code> hook {guest.guardInstalled ? 'is installed' : 'is not installed'}{#if guest.guardTask} · in the policy{/if}</li>
+          </ul>
+          {#if guest.ready}
+            <p class="okline"><span aria-hidden="true">✓</span> Guests are stopped from inside before a reboot, and checked.</p>
+          {:else if guest.canAdd}
+            <button class="secondary small" onclick={addGuestHooks}>Add both tasks, in order</button>
+          {:else}
+            <p class="muted">Install the hooks on {host.name} first (a person with root, once). Templates and the order are in <code>deploy/hooks/</code> and <code>docs/HOST_SHUTDOWN.md</code>.</p>
+          {/if}
         </section>
 
         <details class="card agent">
@@ -478,6 +503,22 @@ ssh {host.user}@{addr} overseer task add --when before --kind shutdown-vms \
     font-family: var(--mono);
     font-size: 0.78rem;
     overflow-x: auto;
+  }
+  .checks {
+    list-style: none;
+    margin: 0.5rem 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.88rem;
+  }
+  .checks li {
+    color: var(--muted);
+  }
+  .checks li.ok,
+  .okline {
+    color: var(--ok);
   }
   .problem {
     color: var(--down);
