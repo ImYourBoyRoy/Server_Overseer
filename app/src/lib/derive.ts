@@ -1,0 +1,827 @@
+import type { BusyRules, DiskItem, HostStatus, Policy, TaskAction, Verdict } from './types.ts';
+
+export type Level = 'loading' | 'down' | 'restart' | 'updates' | 'ok';
+
+export const LEVEL_LABEL: Record<Level, string> = {
+  loading: 'Checking',
+  down: 'Unreachable',
+  restart: 'Restart needed',
+  updates: 'Updates waiting',
+  ok: 'Up to date',
+};
+
+export function verdictOf(s: HostStatus | undefined): Verdict | null {
+  return s?.restart?.restart ?? null;
+}
+
+export function kernelBehind(s: HostStatus | undefined): boolean {
+  const f = s?.facts;
+  return !!f && f.kernel !== '' && f.newest_kernel !== '' && f.kernel !== f.newest_kernel;
+}
+
+/** A reboot or a service restart is pending. */
+export function restartNeeded(s: HostStatus | undefined): boolean {
+  const v = verdictOf(s);
+  if (v) return v.action !== 'none';
+  return kernelBehind(s) || !!s?.facts?.reboot_required;
+}
+
+/** Packages (and snaps, where the new tool reports them) waiting to be updated. */
+export function updateCount(s: HostStatus | undefined): number {
+  const plan = s?.plan;
+  if (plan) return plan.apt.upgrade.length + plan.snap.refresh.length;
+  return s?.facts?.upgradable ?? 0;
+}
+
+export function levelOf(s: HostStatus | undefined, busy = false): Level {
+  if (!s) return 'loading';
+  if (!s.ok) return 'down';
+  if (restartNeeded(s)) return 'restart';
+  if (updateCount(s) > 0) return 'updates';
+  return busy ? 'loading' : 'ok';
+}
+
+export interface Summary {
+  total: number;
+  pending: number;
+  down: number;
+  restart: number;
+  updates: number;
+  ok: number;
+}
+
+export function summarize(statuses: (HostStatus | undefined)[], total: number): Summary {
+  const out: Summary = { total, pending: 0, down: 0, restart: 0, updates: 0, ok: 0 };
+  for (const s of statuses) {
+    const level = levelOf(s);
+    if (level === 'loading') out.pending++;
+    else out[level]++;
+  }
+  // Hosts with no status entry yet are still pending.
+  out.pending += Math.max(0, total - statuses.length);
+  return out;
+}
+
+export function ago(unixSeconds: number, nowMs: number): string {
+  const seconds = Math.max(0, Math.round(nowMs / 1000 - unixSeconds));
+  if (seconds < 45) return 'just now';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+export function memory(totalMb: number | null, availMb: number | null): string {
+  if (totalMb == null || availMb == null) return '';
+  const gb = (mb: number) => (mb / 1024).toFixed(1);
+  return `${gb(availMb)} GB free of ${gb(totalMb)} GB`;
+}
+
+/** One readable line for a plan item whose exact shape is not fixed (snaps, firmware, violations). */
+export function describe(item: unknown): string {
+  if (item == null) return '';
+  if (typeof item === 'string' || typeof item === 'number') return String(item);
+  if (typeof item === 'object') {
+    const o = item as Record<string, unknown>;
+    const name = ['name', 'snap', 'package', 'device', 'id'].map((k) => o[k]).find((v) => typeof v === 'string');
+    const extra = ['version', 'revision', 'channel', 'old', 'new', 'reason', 'rule']
+      .filter((k) => o[k] != null && o[k] !== '')
+      .map((k) => `${k} ${String(o[k])}`);
+    if (name) return extra.length ? `${String(name)} (${extra.join(', ')})` : String(name);
+    return JSON.stringify(item);
+  }
+  return String(item);
+}
+
+/** One short phrase for a card; the full text lives on the host's Overview. */
+export function shortError(kind: string | null, error: string | null): string {
+  switch (kind) {
+    case 'host_key':
+      return 'Host key not trusted';
+    case 'auth_failed':
+      return 'SSH key refused';
+    case 'unreachable':
+      return 'Not answering';
+    case 'timeout':
+      return 'Timed out';
+    default:
+      return (error ?? 'Could not be checked').split('\n')[0].slice(0, 60);
+  }
+}
+
+export function errorHint(kind: string | null): string {
+  switch (kind) {
+    case 'host_key':
+      return 'The host key is unknown or has changed. Check it, then connect once with ssh so it is recorded. This app never trusts a new key by itself.';
+    case 'auth_failed':
+      return 'The SSH key was refused. Check which key the inventory lists for this host.';
+    case 'unreachable':
+      return 'No address answered on the SSH port. The host may be off or on another network.';
+    case 'timeout':
+      return 'The host did not answer in time.';
+    default:
+      return '';
+  }
+}
+
+// ---- ports and connection links ----------------------------------------------------------------------
+
+export type Scope = 'local' | 'network';
+
+/** Loopback-only listeners are not reachable from other machines. */
+export function portScope(address: string): Scope {
+  return address === '127.0.0.1' || address === '::1' || address.startsWith('127.') ? 'local' : 'network';
+}
+
+const WILDCARD = new Set(['0.0.0.0', '::', '*']);
+
+// Well-known web-ish ports. The scheme is a GUESS from the port number and is shown as such.
+const HTTPS_PORTS = new Set([443, 8443, 9443]);
+const HTTP_PORTS = new Set([80, 3000, 5000, 5601, 6333, 8000, 8008, 8080, 8081, 8088, 8888, 9000, 9090, 9100, 9105, 9106, 9110, 9200, 9292, 11434]);
+
+export function guessScheme(port: number): 'http' | 'https' | null {
+  if (HTTPS_PORTS.has(port)) return 'https';
+  if (HTTP_PORTS.has(port)) return 'http';
+  return null;
+}
+
+export interface Link {
+  /** What to show and copy: `host:port`, or a URL when the scheme is guessed. */
+  text: string;
+  /** Set only for guessed web ports; the UI says it is a guess. */
+  url: string | null;
+  address: string;
+}
+
+function hostPart(address: string): string {
+  return address.includes(':') ? `[${address}]` : address;
+}
+
+/** The ways to reach a listener: one per server address if it listens on a wildcard, else its own address. */
+export function linksFor(port: number, listenAddress: string, serverAddresses: string[]): Link[] {
+  if (portScope(listenAddress) === 'local') return [];
+  const targets = WILDCARD.has(listenAddress) ? serverAddresses : [listenAddress];
+  const scheme = guessScheme(port);
+  return targets.map((address) => {
+    const hp = `${hostPart(address)}:${port}`;
+    return { text: scheme ? `${scheme}://${hp}` : hp, url: scheme ? `${scheme}://${hp}` : null, address };
+  });
+}
+
+/** Merge one port seen on several addresses and both IP families into one row. */
+export interface PortRow {
+  port: number;
+  proto: string;
+  process: string | null;
+  addresses: string[];
+  scope: Scope;
+}
+
+export function groupPorts(ports: { proto: string; address: string; port: number; process: string | null }[]): PortRow[] {
+  const rows = new Map<string, PortRow>();
+  for (const p of ports) {
+    const key = `${p.proto}/${p.port}/${p.process ?? ''}`;
+    const row = rows.get(key) ?? { port: p.port, proto: p.proto, process: p.process, addresses: [], scope: 'local' as Scope };
+    if (!row.addresses.includes(p.address)) row.addresses.push(p.address);
+    if (portScope(p.address) === 'network') row.scope = 'network';
+    rows.set(key, row);
+  }
+  return [...rows.values()].sort((a, b) => a.port - b.port || a.proto.localeCompare(b.proto));
+}
+
+/** What the port number usually means (IANA-style, a guess; the real process wins when it is known). */
+const WELL_KNOWN: Record<number, string> = {
+  21: 'FTP', 22: 'SSH', 25: 'SMTP', 53: 'DNS', 80: 'HTTP', 110: 'POP3', 123: 'NTP', 143: 'IMAP', 443: 'HTTPS', 445: 'SMB', 631: 'Printing (CUPS)',
+  873: 'rsync', 993: 'IMAPS', 1883: 'MQTT', 2049: 'NFS', 3000: 'Web app', 3306: 'MySQL', 3389: 'Remote desktop', 5353: 'mDNS', 5432: 'PostgreSQL',
+  5900: 'VNC', 6333: 'Qdrant', 6379: 'Redis', 8080: 'HTTP (alt)', 8443: 'HTTPS (alt)', 9090: 'Prometheus', 11434: 'Ollama', 27017: 'MongoDB',
+};
+
+export function wellKnownPort(port: number): string {
+  return WELL_KNOWN[port] ?? '';
+}
+
+/** "all interfaces", "this machine only" or the addresses it listens on. */
+export function listensOn(addresses: string[], scope: Scope): string {
+  if (scope === 'local') return 'this machine only';
+  if (addresses.some((a) => a === '0.0.0.0' || a === '::' || a === '*')) return 'all interfaces';
+  return addresses.join(', ');
+}
+
+// ---- services ----------------------------------------------------------------------------------------
+
+export type ServiceFilter = 'running' | 'active' | 'failed' | 'inactive' | 'all';
+
+export function matchesFilter(s: { active: string; sub: string }, f: ServiceFilter): boolean {
+  switch (f) {
+    case 'running':
+      return s.active === 'active' && s.sub === 'running';
+    case 'active':
+      return s.active === 'active';
+    case 'failed':
+      return s.active === 'failed';
+    case 'inactive':
+      return s.active === 'inactive';
+    default:
+      return true;
+  }
+}
+
+/** One word for how a service is doing right now. */
+export function serviceState(s: { active: string; sub: string }): { label: string; tone: 'ok' | 'down' | 'muted' | 'info' } {
+  if (s.active === 'failed') return { label: 'Failed', tone: 'down' };
+  if (s.active === 'active' && s.sub === 'running') return { label: 'Running', tone: 'ok' };
+  if (s.active === 'active' && s.sub === 'exited') return { label: 'Ran', tone: 'muted' };
+  if (s.active === 'active') return { label: s.sub, tone: 'info' };
+  if (s.active === 'inactive') return { label: 'Stopped', tone: 'muted' };
+  return { label: s.active, tone: 'info' };
+}
+
+/** Ubuntu's own automatic-update machinery, called out because it runs updates behind the tool's back. */
+export const AUTO_UPDATE_UNITS = ['unattended-upgrades.service', 'apt-daily.timer', 'apt-daily-upgrade.timer'];
+
+export function autoUpdateState<T extends { unit: string; active: string; enabled: string | null }>(all: T[]): { on: boolean; units: T[] } {
+  const units = all.filter((s) => AUTO_UPDATE_UNITS.includes(s.unit));
+  return { on: units.some((u) => u.active === 'active' && u.enabled !== 'disabled' && u.enabled !== 'masked'), units };
+}
+
+// ---- what needs attention (the Overview and the tab badges both read this) ---------------------------
+
+export type TabId = 'overview' | 'updates' | 'services' | 'network' | 'running' | 'rules' | 'connection' | 'activity';
+
+export interface AttentionInput {
+  /** `undefined` while the first check is still running. */
+  reachable: boolean | undefined;
+  restart: 'none' | 'restart-services' | 'reboot';
+  restartServices: number;
+  updates: number;
+  /** How many of the waiting updates come from a security pocket (0 when unknown). */
+  securityUpdates?: number;
+  failedServices: number;
+  /** How full the fullest disk is, when known, and where it is mounted. */
+  diskPercent?: number | null;
+  diskMount?: string;
+  /** Names of the failed units, for the detail line. */
+  failedNames?: string[];
+  daemon: 'ready' | 'not_installed' | 'other' | 'checking';
+  held: boolean;
+  runningJob: string | null;
+  autoUpdatesOn: boolean;
+  isLocal: boolean;
+}
+
+export interface Attention {
+  id: string;
+  tone: 'down' | 'warn' | 'info';
+  text: string;
+  /** A second line that says exactly what, so the first line can stay short. */
+  detail?: string;
+  /** The button's own words: it says what pressing it does, not just "Open". */
+  cta: string;
+  /** The tab that deals with it, or `install` to start the daemon install. */
+  go: TabId | 'install' | null;
+  /** Good to know but not a task: shown as a quiet note and not counted in the tab badge. */
+  quiet?: boolean;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "a, b and 3 more", never longer than `max` names. */
+export function nameList(names: string[], max = 3): string {
+  const shown = names.slice(0, max);
+  const rest = names.length - shown.length;
+  if (rest > 0) return `${shown.join(', ')} and ${rest} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : (shown[0] ?? '');
+}
+
+export function attention(i: AttentionInput): Attention[] {
+  if (i.reachable === undefined) return [];
+  if (!i.reachable) return [{ id: 'unreachable', tone: 'down', text: "This host can't be reached.", detail: 'Check the address, user and key.', cta: 'Fix connection', go: 'connection' }];
+  const out: Attention[] = [];
+  if (i.restart === 'reboot') out.push({ id: 'reboot', tone: 'warn', text: 'A reboot is recommended.', detail: 'Updates are installed that only take effect after a restart.', cta: 'See restart options', go: 'updates' });
+  else if (i.restart === 'restart-services') out.push({ id: 'restart', tone: 'warn', text: `${plural(i.restartServices, 'service runs', 'services run')} old code and should be restarted.`, cta: 'Review restarts', go: 'updates' });
+  if (i.failedServices > 0) out.push({ id: 'failed', tone: 'down', text: `${plural(i.failedServices, 'service has', 'services have')} failed.`, detail: nameList(i.failedNames ?? []) || undefined, cta: 'Review failures', go: 'services' });
+  if ((i.diskPercent ?? 0) >= 90) out.push({ id: 'disk', tone: i.diskPercent! >= 95 ? 'down' : 'warn', text: `${!i.diskMount || i.diskMount === '/' ? 'The root disk' : `The disk at ${i.diskMount}`} is ${i.diskPercent}% full.`, detail: 'Updates need free space. Clear old logs, kernels or images.', cta: '', go: null });
+  if (i.updates > 0) out.push({ id: 'updates', tone: 'info', text: `${plural(i.updates, 'update is', 'updates are')} waiting.`, detail: i.securityUpdates ? `${i.securityUpdates} of them ${i.securityUpdates === 1 ? 'is a security update' : 'are security updates'}.` : undefined, cta: 'Review updates', go: 'updates' });
+  if (i.daemon === 'not_installed' && !i.isLocal) out.push({ id: 'daemon', tone: 'info', text: 'Install the Overseer daemon to update and manage this host from here.', detail: 'Until then it can be watched but not changed.', cta: 'Install daemon…', go: 'install' });
+  if (i.held) out.push({ id: 'held', tone: 'warn', text: 'The job queue is held: no new jobs will start.', cta: 'Open queue', go: 'activity' });
+  if (i.runningJob) out.push({ id: 'running', tone: 'info', text: `Running: ${i.runningJob}`, cta: 'Watch progress', go: 'activity' });
+  if (i.autoUpdatesOn) out.push({ id: 'autoupdates', tone: 'info', text: "Ubuntu's own automatic updates are on.", detail: 'They can install updates without this tool.', cta: 'See the units', go: 'services', quiet: true });
+  return out;
+}
+
+/** The fullest disk, which is the one that decides whether to worry. Older readings only know the root disk. */
+export function fullestDisk(s: HostStatus | undefined): { percent: number; mount: string } | null {
+  if (!s?.ok) return null;
+  const list: DiskItem[] = s.disks ?? [];
+  if (list.length) {
+    const d = list.reduce((a, b) => (b.percent > a.percent ? b : a));
+    return { percent: d.percent, mount: d.mount };
+  }
+  const p = percent(s.facts?.root_used);
+  return p === null ? null : { percent: p, mount: '/' };
+}
+
+/** "866 GB", "1.1 TB": decimal units, as disks are sold and `df -H` prints them. */
+export function bytesText(n: number): string {
+  if (n >= 1e12) return `${(n / 1e12).toFixed(n >= 1e13 ? 0 : 1)} TB`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB`;
+  if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
+  return `${Math.round(n / 1e3)} kB`;
+}
+
+/** "31%" -> 31; anything else -> null. */
+export function percent(text: string | null | undefined): number | null {
+  const m = /^\s*(\d{1,3})\s*%/.exec(text ?? '');
+  if (!m) return null;
+  return Math.min(100, Number(m[1]));
+}
+
+/** How full something is: green, then amber, then red. */
+export function gaugeTone(pct: number): 'ok' | 'warn' | 'down' {
+  return pct >= 90 ? 'down' : pct >= 75 ? 'warn' : 'ok';
+}
+
+/** "2026-11-20 01:22:48" (the host's local time) -> "9 days"; empty when it cannot be read. */
+export function upFor(since: string, nowMs: number): string {
+  const t = Date.parse(since.trim().replace(' ', 'T'));
+  if (Number.isNaN(t) || t > nowMs) return '';
+  const mins = Math.floor((nowMs - t) / 60000);
+  const days = Math.floor(mins / 1440);
+  if (days >= 2) return `${days} days`;
+  const hours = Math.floor(mins / 60);
+  if (hours >= 2) return `${hours} hours`;
+  return mins <= 1 ? 'a minute' : `${mins} minutes`;
+}
+
+// ---- the updates list -----------------------------------------------------------------------------------
+
+export type UpdateFilter = 'all' | 'security' | 'kernel';
+
+export interface UpdateRow {
+  package: string;
+  old: string | null;
+  new: string | null;
+  repo: string;
+}
+
+export const isSecurityRepo = (repo: string) => /security/i.test(repo);
+export const isKernelPackage = (name: string) => /^linux-(image|modules|headers|generic|tools|base|buildinfo)/.test(name);
+
+export function countUpdates(rows: UpdateRow[]): Record<UpdateFilter, number> {
+  return { all: rows.length, security: rows.filter((r) => isSecurityRepo(r.repo)).length, kernel: rows.filter((r) => isKernelPackage(r.package)).length };
+}
+
+/** Narrow the list by kind and by a name search (case-insensitive substring). */
+export function filterUpdates(rows: UpdateRow[], filter: UpdateFilter, query: string): UpdateRow[] {
+  const q = query.trim().toLowerCase();
+  return rows.filter((r) => (filter === 'all' || (filter === 'security' ? isSecurityRepo(r.repo) : isKernelPackage(r.package))) && (!q || r.package.toLowerCase().includes(q)));
+}
+
+// ---- containers and virtual machines -------------------------------------------------------------------
+
+export type RunState = 'running' | 'unhealthy' | 'restarting' | 'stopped';
+
+/** Docker's status text ("Up 3 hours (healthy)", "Exited (1) 2 days ago") as one state. */
+export function containerState(status: string): RunState {
+  if (/unhealthy/i.test(status)) return 'unhealthy';
+  if (/restarting/i.test(status)) return 'restarting';
+  if (/^up\b/i.test(status.trim())) return 'running';
+  return 'stopped';
+}
+
+export interface PublishedPort {
+  port: number;
+  target: number;
+  proto: string;
+  bind: string;
+}
+
+/** `docker ps` "Ports" text: only published single ports, with IPv4 and IPv6 twins merged. */
+export function parseContainerPorts(text: string): PublishedPort[] {
+  const out: PublishedPort[] = [];
+  for (const part of text.split(',')) {
+    const m = /^\s*(.*):(\d+)->(\d+)\/(\w+)\s*$/.exec(part);
+    if (!m) continue;
+    const [, bind, port, target, proto] = m;
+    if (out.some((o) => o.port === Number(port) && o.proto === proto)) continue;
+    out.push({ port: Number(port), target: Number(target), proto, bind });
+  }
+  return out;
+}
+
+/** libvirt's state text ("running", "shut off", "paused") as one state. */
+export function vmState(state: string): RunState {
+  if (/^running/i.test(state)) return 'running';
+  if (/paused|suspend/i.test(state)) return 'restarting';
+  return 'stopped';
+}
+
+// ---- jobs and their logs --------------------------------------------------------------------------------
+
+/** "45 s", "2 min 5 s", "1 h 3 min". A job still running counts up to `nowMs`. */
+export function duration(startSec: number, endSec: number | null, nowMs: number): string {
+  const total = Math.max(0, Math.round((endSec === null ? nowMs / 1000 : endSec) - startSec));
+  if (total < 60) return `${total} s`;
+  const m = Math.floor(total / 60);
+  if (m < 60) return `${m} min${total % 60 ? ` ${total % 60} s` : ''}`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+
+/** Colour a log line only when it plainly says something went wrong or needs care. */
+export function lineTone(line: string): 'bad' | 'warn' | '' {
+  if (/\b(error|failed|failure|fatal|cannot|can't|refused|denied)\b/i.test(line)) return 'bad';
+  if (/\b(warning|warn|skipped|held back|deprecated)\b/i.test(line)) return 'warn';
+  return '';
+}
+
+// ---- what a host card shows ------------------------------------------------------------------------------
+
+export interface Badge {
+  text: string;
+  tone: 'down' | 'warn' | 'info';
+}
+
+/** Up to three short facts for a host card, most urgent first. */
+export function cardBadges(s: HostStatus | undefined): Badge[] {
+  if (!s || !s.ok) return [];
+  const out: Badge[] = [];
+  const failed = s.services.filter((x) => x.active === 'failed').length;
+  if (failed) out.push({ text: `${failed} failed`, tone: 'down' });
+  const full = fullestDisk(s);
+  const disk = full?.percent ?? null;
+  if (disk !== null && disk >= 90) out.push({ text: `disk ${disk}%`, tone: disk >= 95 ? 'down' : 'warn' });
+  if (restartNeeded(s)) out.push({ text: 'restart', tone: 'warn' });
+  const n = updateCount(s);
+  if (n) {
+    const sec = s.updates.filter((u) => isSecurityRepo(u.repo)).length;
+    out.push({ text: `${n} update${n === 1 ? '' : 's'}${sec ? ` · ${sec} security` : ''}`, tone: 'info' });
+  }
+  return out.slice(0, 3);
+}
+
+// ---- reading a unit file -----------------------------------------------------------------------------------
+
+export type UnitLineKind = 'path' | 'section' | 'comment' | 'setting' | 'blank';
+
+export interface UnitLine {
+  kind: UnitLineKind;
+  text: string;
+}
+
+/** Classify each line of `systemctl cat` output so the viewer can colour it. `# /path` headers name the file that follows. */
+export function unitLines(text: string): UnitLine[] {
+  return text.split('\n').map((raw) => {
+    const t = raw.trim();
+    if (t === '') return { kind: 'blank' as const, text: raw };
+    if (/^#\s*\//.test(t)) return { kind: 'path' as const, text: raw };
+    if (t.startsWith('#') || t.startsWith(';')) return { kind: 'comment' as const, text: raw };
+    if (/^\[[^\]]+\]$/.test(t)) return { kind: 'section' as const, text: raw };
+    return { kind: 'setting' as const, text: raw };
+  });
+}
+
+export interface UnitFacts {
+  /** What it runs, in order. */
+  runs: string[];
+  /** When a timer fires. */
+  schedule: string[];
+}
+
+const SCHEDULE_KEYS = ['OnCalendar', 'OnBootSec', 'OnStartupSec', 'OnUnitActiveSec', 'OnUnitInactiveSec'];
+
+/** The commands and schedule a unit ends up with. Later lines win, and an empty assignment clears the list (that is how drop-ins override). */
+export function unitFacts(text: string): UnitFacts {
+  const runs: string[] = [];
+  const schedule: Record<string, string[]> = {};
+  for (const line of text.split('\n')) {
+    const m = /^\s*([A-Za-z]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m || line.trim().startsWith('#')) continue;
+    const [, key, value] = m;
+    if (key === 'ExecStart') {
+      if (value === '') runs.length = 0;
+      else runs.push(value);
+    } else if (SCHEDULE_KEYS.includes(key)) {
+      if (value === '') schedule[key] = [];
+      else (schedule[key] ??= []).push(value);
+    }
+  }
+  return { runs, schedule: SCHEDULE_KEYS.flatMap((k) => (schedule[k] ?? []).map((v) => `${k}=${v}`)) };
+}
+
+/** Who put this unit on the host, in one sentence. */
+export function unitOrigin(name: string, fragment: string, pkg: string): string {
+  if (pkg) return `Part of the package “${pkg}”. It was not added by Server Overseer.`;
+  if (/^overseer/.test(name)) return 'This is Server Overseer itself.';
+  if (fragment.startsWith('/etc/')) return 'Created on this host by an administrator or an installer script. It is not part of a package.';
+  if (fragment) return 'Not owned by any package that could be identified.';
+  return 'Generated by systemd; there is no unit file for it.';
+}
+
+/** The read-only SSH route puts `# overseer-package: NAME` first; take it off and return the rest. */
+export function splitPackageLine(text: string): { package: string; text: string } {
+  const m = /^# overseer-package:[ \t]*([^\n]*)\n?/.exec(text);
+  return m ? { package: m[1].trim(), text: text.slice(m[0].length) } : { package: '', text };
+}
+
+// ---- what is busy right now ----------------------------------------------------------------------------------
+
+/** Names that mean work is in progress. These are only the starting list: each host's rules replace it, and the
+ * heavy-CPU check finds work this list does not know about. Names are as `ps` prints them (15 characters at most). */
+export const DEFAULT_WATCH = [
+  'apt', 'apt-get', 'aptitude', 'dpkg', 'unattended-upgrade',
+  'cargo', 'rustc', 'cc1', 'cc1plus', 'gcc', 'g++', 'clang', 'clang++', 'ld', 'ld.lld', 'make', 'ninja', 'cmake', 'msbuild', 'xcodebuild',
+  'Runner.Worker', 'bwrap', 'qemu-img', 'rsync',
+];
+
+export const DEFAULT_RULES: BusyRules = { watch: DEFAULT_WATCH, cpu_percent: 200, vms: true, sessions: true, on_busy: 'warn' };
+
+/** Names of programs that install packages: a restart in the middle of these can leave the system half-updated. */
+const UPDATE_NAMES = ['apt', 'apt-get', 'aptitude', 'dpkg', 'unattended-upgr'];
+
+export type BusyKind = 'job' | 'update' | 'build' | 'cpu' | 'vm' | 'session' | 'load';
+
+export interface BusyItem {
+  kind: BusyKind;
+  text: string;
+  detail?: string;
+}
+
+/** Whether `name` is matched by one pattern: exact (ignoring case), or a prefix when the pattern ends in `*`. */
+export function matchesWatch(name: string, patterns: string[]): boolean {
+  const n = name.toLowerCase();
+  return patterns.some((p) => {
+    const q = p.toLowerCase();
+    return q.endsWith('*') ? n.startsWith(q.slice(0, -1)) : n === q;
+  });
+}
+
+/** `ps` cuts program names at 15 characters; give the one that matters its real name. */
+const FULL_NAMES: Record<string, string> = { 'unattended-upgr': 'unattended-upgrade' };
+const countText = (list: { name: string; count: number }[]) =>
+  list
+    .map((p) => {
+      const n = FULL_NAMES[p.name] ?? p.name;
+      return p.count > 1 ? `${n} ×${p.count}` : n;
+    })
+    .join(', ');
+
+const placeOf = (tty: string) => (tty.startsWith('seat') || tty.startsWith(':') ? 'at the desktop' : tty.startsWith('tty') ? 'on a text console' : 'in a terminal or over SSH');
+
+/** People, not sessions: one account at the desktop and on a console is one person. */
+export function describeSessions(sessions: { user: string; tty: string }[]): { text: string; detail: string } {
+  const people = new Map<string, string[]>();
+  for (const s of sessions) {
+    const places = people.get(s.user) ?? [];
+    const p = placeOf(s.tty);
+    if (!places.includes(p)) places.push(p);
+    people.set(s.user, places);
+  }
+  const names = [...people.keys()];
+  return {
+    text: names.length === 1 ? `${names[0]} is signed in` : `${names.length} people are signed in`,
+    detail: [...people].slice(0, 4).map(([u, p]) => `${u}: ${p.join(', ')}`).join('; '),
+  };
+}
+
+/** What is running that a restart would interrupt, from the last check and the host's rules. */
+export function busyReport(s: HostStatus | undefined, rules: BusyRules, daemonJob: string | null): { items: BusyItem[]; busy: boolean; blocking: boolean } {
+  const items: BusyItem[] = [];
+  if (daemonJob) items.push({ kind: 'job', text: `Overseer is running a job: ${daemonJob}` });
+  if (s?.ok) {
+    const watched = s.procs.filter((p) => matchesWatch(p.name, rules.watch));
+    const updating = watched.filter((p) => UPDATE_NAMES.some((u) => p.name.toLowerCase().startsWith(u)));
+    const building = watched.filter((p) => !updating.includes(p));
+    if (updating.length) items.push({ kind: 'update', text: 'Packages are being installed or updated', detail: countText(updating) });
+    if (building.length) items.push({ kind: 'build', text: 'Work is in progress', detail: countText(building) });
+    if (rules.cpu_percent > 0) {
+      const seen = new Set<string>();
+      const heavy = s.busy_cpu.filter((c) => c.pcpu >= rules.cpu_percent && !seen.has(c.name) && seen.add(c.name)).slice(0, 2);
+      for (const c of heavy) {
+        const cores = c.pcpu / 100;
+        items.push({ kind: 'cpu', text: `${c.name} is working hard`, detail: `about ${cores >= 10 ? Math.round(cores) : cores.toFixed(1)} cores' worth of CPU${s.facts?.cores ? ` of ${s.facts.cores}` : ''}` });
+      }
+    }
+    const load1 = Number.parseFloat(s.facts?.load ?? '');
+    if (s.facts?.cores && Number.isFinite(load1) && load1 / s.facts.cores >= 0.8) items.push({ kind: 'load', text: 'The machine is heavily loaded', detail: `load ${load1} on ${s.facts.cores} cores` });
+    if (rules.vms) {
+      const up = s.vms.filter((v) => /^running/i.test(v.state));
+      if (up.length) items.push({ kind: 'vm', text: `${up.length} virtual machine${up.length === 1 ? ' is' : 's are'} running`, detail: up.map((v) => v.name).join(', ') });
+    }
+    if (rules.sessions && s.sessions.length) {
+      const d = describeSessions(s.sessions);
+      items.push({ kind: 'session', text: d.text, detail: d.detail });
+    }
+  }
+  return { items, busy: items.length > 0, blocking: items.length > 0 && rules.on_busy === 'block' };
+}
+
+export type BusyReport = ReturnType<typeof busyReport>;
+
+/** One line for a dialog: "3 things are running: ...". */
+export function busySentence(items: BusyItem[]): string {
+  return items.map((i) => (i.detail ? `${i.text} (${i.detail})` : i.text)).join('; ');
+}
+
+// ---- before and after reboot tasks ---------------------------------------------------------------------------
+
+export type TaskKindId = TaskAction['kind'];
+
+export interface TaskKindInfo {
+  kind: TaskKindId;
+  label: string;
+  /** Where it makes sense; the daemon refuses it anywhere else. */
+  when: ('before' | 'after')[];
+  help: string;
+}
+
+export const TASK_KINDS: TaskKindInfo[] = [
+  { kind: 'wait_idle', label: 'Wait until the host is idle', when: ['before', 'after'], help: 'Waits until nothing counts as busy under the busy rules, up to a limit. If it is still busy then, the task fails.' },
+  { kind: 'shutdown_vms', label: 'Shut down virtual machines', when: ['before'], help: 'Asks libvirt to shut each machine down (a power-button press) and waits until it is off. Windows guests honour it; macOS guests do not, so stop those from inside with a hook. Nothing is ever forced; a machine that does not stop in time fails the task.' },
+  { kind: 'stop_containers', label: 'Stop containers', when: ['before'], help: 'Runs docker stop on each, giving it the time limit to finish cleanly.' },
+  { kind: 'start_vms', label: 'Start virtual machines', when: ['after'], help: 'Starts these machines. Leave the names empty to start the ones that were running just before the reboot.' },
+  { kind: 'start_containers', label: 'Start containers', when: ['after'], help: 'Starts these containers. Leave the names empty to start the ones that were running just before the reboot.' },
+  { kind: 'run_hook', label: 'Run a hook', when: ['before', 'after'], help: 'Runs a script you installed in /etc/overseer/hooks on the host. Hooks are never created from here: only a person with root on the host can add one.' },
+];
+
+export function newAction(kind: TaskKindId): TaskAction {
+  switch (kind) {
+    case 'wait_idle':
+      return { kind, max_minutes: 30 };
+    case 'shutdown_vms':
+      return { kind, names: [], timeout_minutes: 10 };
+    case 'stop_containers':
+      return { kind, names: [], timeout_secs: 30 };
+    case 'start_vms':
+    case 'start_containers':
+      return { kind, names: [] };
+    case 'run_hook':
+      return { kind, name: '', timeout_minutes: 10 };
+  }
+}
+
+/** "Shut the VMs down" -> "shut-the-vms-down": the id rules are lowercase letters, digits and dashes, at most 40. */
+export function slugify(title: string): string {
+  const s = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36).replace(/-+$/, '');
+  return s || 'task';
+}
+
+export function uniqueTaskId(base: string, taken: string[]): string {
+  if (!taken.includes(base)) return base;
+  for (let n = 2; n < 1000; n++) {
+    const id = `${base}-${n}`;
+    if (!taken.includes(id)) return id;
+  }
+  return `${base}-${taken.length + 1}`;
+}
+
+const list = (names: string[], none: string) => (names.length ? names.join(', ') : none);
+
+/** What a task does, in a sentence. */
+export function taskSummary(a: TaskAction): string {
+  switch (a.kind) {
+    case 'wait_idle':
+      return `Wait until the host is idle (up to ${a.max_minutes} min)`;
+    case 'shutdown_vms':
+      return `Shut down ${list(a.names, 'every running virtual machine')} (up to ${a.timeout_minutes} min)`;
+    case 'stop_containers':
+      return `Stop ${list(a.names, 'every running container')} (${a.timeout_secs} s each)`;
+    case 'start_vms':
+      return `Start ${list(a.names, 'the virtual machines that were running before')}`;
+    case 'start_containers':
+      return `Start ${list(a.names, 'the containers that were running before')}`;
+    case 'run_hook':
+      return `Run the hook ${a.name || '(none chosen)'} (up to ${a.timeout_minutes} min)`;
+  }
+}
+
+/** Whether the policy shuts virtual machines down before a reboot (an enabled task of that kind). */
+export function shutsVmsDown(p: Policy | null): boolean {
+  return !!p?.before_reboot.some((t) => t.enabled && t.action.kind === 'shutdown_vms');
+}
+
+export interface RebootStep {
+  phase: 'before' | 'reboot' | 'after';
+  text: string;
+  /** The task's title, when this step is a task. */
+  title?: string;
+  continues?: boolean;
+}
+
+/** The enabled tasks in the order the daemon runs them, with the reboot itself between the two lists. */
+export function rebootSteps(p: Policy): RebootStep[] {
+  const steps = (phase: 'before' | 'after') => (phase === 'before' ? p.before_reboot : p.after_reboot).filter((t) => t.enabled).map((t) => ({ phase, text: taskSummary(t.action), title: t.title, continues: t.on_failure === 'continue' }));
+  return [...steps('before'), { phase: 'reboot' as const, text: 'Reboot the host' }, ...steps('after')];
+}
+
+// ---- the fleet dashboard and bulk actions --------------------------------------------------------------------
+
+export type DaemonFreshness = 'checking' | 'current' | 'outdated' | 'stopped' | 'missing' | 'unknown';
+
+/** Is the daemon on a host the one this app would install? Compares the version it reports with the bundle's. */
+export function daemonFreshness(availability: string, version: string | undefined, bundle: string | null): DaemonFreshness {
+  if (availability === 'checking') return 'checking';
+  if (availability === 'not_installed') return 'missing';
+  if (availability === 'daemon_stopped' || availability === 'not_in_group') return 'stopped';
+  if (availability !== 'ready' || !version) return 'unknown';
+  if (!bundle) return 'unknown';
+  return compareVersions(version, bundle) < 0 ? 'outdated' : 'current';
+}
+
+/** Compare dotted numeric versions: -1, 0 or 1. Non-numeric parts count as 0. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown';
+
+export interface BulkFacts {
+  local: boolean;
+  /** Daemon availability as the window knows it. */
+  availability: string;
+  freshness: DaemonFreshness;
+  signInUser: string;
+  sudoAccount: { label: string; username: string; has_password: boolean } | null;
+  updates: number;
+  /** The restart verdict's action when the daemon has been asked, else what the last check suggests. */
+  restart: 'none' | 'restart-services' | 'reboot';
+  blockers: number;
+  busyBlocking: boolean;
+  /** The name the daemon reports for its own machine; a shutdown must repeat it. */
+  daemonHost: string;
+  vmsRunning: number;
+  /** The update engine on the host (`update-clean 3.0.0a1`), or ''. */
+  engine: string;
+  /** An enabled before-restart task shuts virtual machines down neatly. */
+  shutsVms: boolean;
+}
+
+export interface Eligibility {
+  ok: boolean;
+  /** Why not, in a sentence, or what will happen when it is fine. */
+  reason: string;
+}
+
+/** Whether a host can take part in a bulk action, and why not. The daemon and installer re-check everything. */
+export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
+  if (f.local) return { ok: false, reason: kind === 'daemon' ? 'This is the device the app runs on. Update it from a terminal.' : 'This is the device the app runs on.' };
+  if (kind === 'daemon') {
+    if (!f.sudoAccount) return { ok: false, reason: 'No sudo account is chosen for this server.' };
+    if (f.sudoAccount.username !== f.signInUser) return { ok: false, reason: `The sudo account is for ${f.sudoAccount.username}, but the app signs in as ${f.signInUser}.` };
+    if (!f.sudoAccount.has_password) return { ok: false, reason: `The account "${f.sudoAccount.label}" has no saved password.` };
+    if (f.freshness === 'missing') {
+      return { ok: true, reason: /update-clean 3\./.test(f.engine) ? 'Not installed: will install the daemon.' : `Not installed: will install the daemon only. This host has ${f.engine || 'no update engine'}, and plans and restart verdicts need the 3.x engine, which is not installed by this action.` };
+    }
+    if (f.freshness === 'current') return { ok: true, reason: 'Already the newest version; this reinstalls it.' };
+    return { ok: true, reason: f.freshness === 'outdated' ? 'Newer daemon available.' : 'Will update the daemon.' };
+  }
+  if (f.availability !== 'ready') return { ok: false, reason: 'Needs the daemon running on the server.' };
+  if (kind === 'updates') return f.updates > 0 ? { ok: true, reason: `${f.updates} update${f.updates === 1 ? '' : 's'} waiting.` } : { ok: false, reason: 'Nothing to install.' };
+  if (kind === 'shutdown') {
+    if (!f.daemonHost) return { ok: false, reason: 'The daemon has not said which machine it is yet.' };
+    if (f.busyBlocking) return { ok: false, reason: 'The host is busy and its rules block restarts and shutdowns.' };
+    if (f.vmsRunning > 0 && !f.shutsVms) return { ok: false, reason: `${f.vmsRunning} virtual machine${f.vmsRunning === 1 ? ' is' : 's are'} running and no before-restart task shuts them down neatly. Add that task on its Rules tab first.` };
+    return { ok: true, reason: f.vmsRunning > 0 ? 'Its virtual machines are shut down neatly first.' : 'Will power off.' };
+  }
+  if (f.restart !== 'reboot') return { ok: false, reason: f.restart === 'restart-services' ? 'Only services need restarting, not the machine.' : 'No restart is needed.' };
+  if (f.blockers > 0) return { ok: false, reason: `A reboot is not safe: ${f.blockers} blocker${f.blockers === 1 ? '' : 's'} in the verdict.` };
+  if (f.busyBlocking) return { ok: false, reason: 'The host is busy and its rules block restarts.' };
+  return { ok: true, reason: 'A reboot is recommended.' };
+}
+
+export interface FleetTotals {
+  hosts: number;
+  reachable: number;
+  updates: number;
+  security: number;
+  needRestart: number;
+  daemonsCurrent: number;
+  daemonsOutdated: number;
+  daemonsMissing: number;
+  busy: number;
+}
+
+export function fleetTotals(rows: { status: HostStatus | undefined; freshness: DaemonFreshness; local: boolean; busy: number }[]): FleetTotals {
+  const t: FleetTotals = { hosts: rows.length, reachable: 0, updates: 0, security: 0, needRestart: 0, daemonsCurrent: 0, daemonsOutdated: 0, daemonsMissing: 0, busy: 0 };
+  for (const r of rows) {
+    if (r.status?.ok) {
+      t.reachable += 1;
+      t.updates += r.status.updates.length;
+      t.security += r.status.updates.filter((u) => isSecurityRepo(u.repo)).length;
+      if (restartNeeded(r.status)) t.needRestart += 1;
+    }
+    if (!r.local) {
+      if (r.freshness === 'current') t.daemonsCurrent += 1;
+      else if (r.freshness === 'outdated') t.daemonsOutdated += 1;
+      else if (r.freshness === 'missing') t.daemonsMissing += 1;
+    }
+    if (r.busy > 0) t.busy += 1;
+  }
+  return t;
+}

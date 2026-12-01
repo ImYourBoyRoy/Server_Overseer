@@ -1,0 +1,15 @@
+# One shared file for a whole fleet. A rule starting with @hostglob applies only on matching
+# hosts (short or full hostname; several globs separated by commas). Rules for other hosts are
+# still checked for typos, so a mistake fails everywhere, not just on the machine it was meant for.
+
+# Everywhere
+snap-skip firefox
+log-keep 60
+
+# GPU hosts
+@gpu-*  hold nvidia-* libnvidia-*
+@gpu-*  limit nvidia-driver-* < 536
+@gpu-*  block-unattended-full-if-pci "Tesla P40"
+
+# Build servers: never prune old snap revisions (toolchains roll back often)
+@build-*,ci-*  skip-stage snap-prune

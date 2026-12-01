@@ -1,0 +1,120 @@
+# ./config/fleet.policy
+#
+# Fleet policy for update-clean 3.x (reference/update-clean-py/, the Python reference implementation).
+#
+# GOAL: fully unattended `update-clean --yes` (full-upgrade) on every host. Kernels, Docker,
+# containerd, libvirt/KVM, the NVIDIA driver and everything else upgrade as soon as they are
+# published. Nothing in this file refuses an upgrade because of the hardware. The safety net is
+# verification, not refusal:
+#   * before applying, the proposed plan is checked against the rules below (exit 3, nothing
+#     applied, if it would install the wrong NVIDIA branch or remove something essential);
+#   * after applying, update-clean proves the result is healthy: every DKMS module (the NVIDIA
+#     driver) is built for the newest kernel, every service listed under require-service that was
+#     running is still running, and the GPUs still answer;
+#   * a reboot is never taken automatically, but it is always reported, with the reasons (new
+#     kernel installed, package asked for one, driver libraries newer than the loaded module,
+#     firmware staged) and the services still running old code. The report is a verdict (no
+#     restart / restart services / reboot) with the next command, in the run output, in
+#     last-run.json and from `update-clean --restart-report --json`, for the person or agent
+#     who ran it. Acting on it is explicit: `update-clean --restart ...` (graceful, below);
+#   * nothing can pop up and block the run: no debconf/needrestart/ucf/apt-listchanges prompts,
+#     child processes get no terminal input, and the needrestart apt hook is suspended.
+#
+# One file for the fleet: a rule starting with @name applies only where the hostname matches;
+# other rules apply everywhere. Rules for other hosts are still syntax-checked, so a typo fails on
+# every machine.
+#
+# THIS IS AN EXAMPLE. Copy it to config/fleet.policy (ignored by git) and put your own host names
+# and services there; `deploy/build-bundle.sh` bundles config/fleet.policy when it exists and this
+# example otherwise. Install on a host that runs update-clean 3.x:
+#   sudo install -d /etc/update-clean
+#   sudo install -m 0644 -o root -g root fleet.policy /etc/update-clean/policy.conf
+# Check what applies to a host:
+#   update-clean --show-policy --policy config/fleet.policy.example --host builder
+# The example hosts: builder (KVM host, Docker, GPUs), fileserver (Docker, Samba), spare (GPU, Samba)
+# and a laptop (matched by laptop*).
+
+# ---------------------------------------------------------------------------------------------
+# Everywhere
+# ---------------------------------------------------------------------------------------------
+
+# unattended-upgrades holds the dpkg lock around 06:00-07:00 UTC. Wait for it instead of failing.
+lock-wait 20
+
+# A plan that removes the kernel metapackages would silently stop kernel updates.
+protect linux-generic linux-image-generic
+
+# Defaults, stated so the intent is explicit:
+#   needrestart list : report services running old code; never restart docker/libvirt mid-run.
+#                      (needrestart auto would let the apt hook restart them.)
+#   firmware report  : list fwupd firmware updates, do not flash them unasked.
+needrestart list
+firmware report
+
+# ---------------------------------------------------------------------------------------------
+# Pascal GPU hosts: builder (two datacenter GPUs), spare (a consumer GPU), the laptop (a laptop GPU)
+# ---------------------------------------------------------------------------------------------
+# Pascal needs the proprietary NVIDIA modules (nvidia-open cannot drive it), and R580 is the
+# last branch that supports it (docs/UBUNTU_UPGRADE.md). Within the 580 branch everything
+# upgrades freely, including driver, DKMS module, utils and the kernel they build against.
+
+# Never let the open-module packages appear, e.g. through a "recommended driver" flip.
+# (nvidia-opencl-icd-* is deliberately not matched.)
+@builder,spare,laptop*  forbid nvidia-open nvidia-*-open nvidia-*-open-*
+
+# Stay on the 580 branch, the latest the hardware supports. Package names carry the branch, so a
+# plan that pulled in another branch would show a 590.x version and be stopped. Only
+# branch-named packages are limited: libnvidia-egl-wayland1 has epoch "1:" and
+# nvidia-container-toolkit is a separate product; both would trip a blanket limit.
+@builder,spare,laptop*  limit nvidia-driver-*      < 581
+@builder,spare,laptop*  limit nvidia-dkms-*        < 581
+@builder,spare,laptop*  limit nvidia-utils-*       < 581
+@builder,spare,laptop*  limit libnvidia-compute-*  < 581
+
+# The current branch's driver pieces must not be removed. Only the 580 names are protected:
+# protecting every nvidia-* would freeze autoremove (the whole stage is skipped when its plan
+# touches a protected package) on any leftover old-branch package. When the branch changes,
+# change these globs with it.
+@builder,spare,laptop*  protect nvidia-driver-580* nvidia-dkms-580* nvidia-utils-580* nvidia-kernel-source-580* libnvidia-compute-580*
+
+# ---------------------------------------------------------------------------------------------
+# builder: KVM host (build guests), Docker with the NVIDIA runtime, Ollama
+# ---------------------------------------------------------------------------------------------
+# Docker, containerd, libvirt, QEMU and the NVIDIA container toolkit all upgrade. They must not be
+# removed, and the services must still be up when the run ends. (A QEMU build installed outside apt is untouched by apt.)
+@builder  protect libvirt-daemon-system docker-ce nvidia-container-toolkit
+@builder  require-service docker.service containerd.service libvirtd.service ollama.service nvidia-persistenced.service fan-controller.service smbd.service tailscaled.service
+
+# Graceful restarts. `update-clean --restart reboot` first shuts the running libvirt guests down
+# through libvirt (guest agent, then ACPI) and waits, and stops Docker containers with a grace
+# period (live-restore is off, so a Docker restart or a reboot would otherwise cut them off).
+# Nothing is ever forced: a guest that will not stop aborts the restart, no virsh destroy, no kill.
+# (libvirt-guests.service here has no ON_SHUTDOWN set, so its default would suspend the guests.)
+@builder  graceful libvirt docker
+# Guests with a guest-native shutdown have a better, guest-native shutdown that runs from the
+# orchestrator, not on the host. The note travels with every restart verdict to whoever acts on it.
+@builder  restart-note "Before rebooting, shut the guests down natively with your own tooling (for example: vm-shutdown --execute). update-clean's libvirt step is only the graceful safety net; it never forces a guest off."
+
+# ---------------------------------------------------------------------------------------------
+# fileserver: Docker CE, Samba file shares (no GPU)
+# ---------------------------------------------------------------------------------------------
+@fileserver  protect docker-ce containerd.io samba
+@fileserver  require-service docker.service containerd.service smbd.service fan-controller.service tailscaled.service
+# A reboot or a Docker restart stops the containers: stop them with a grace period first.
+@fileserver  graceful docker
+
+# ---------------------------------------------------------------------------------------------
+# spare: spare GPU compute, Samba
+# ---------------------------------------------------------------------------------------------
+@spare  require-service nvidia-persistenced.service smbd.service fan-controller.service
+
+# ---------------------------------------------------------------------------------------------
+# Laptop
+# ---------------------------------------------------------------------------------------------
+@laptop*  require-service tailscaled.service
+
+# OPTIONAL levers, not enabled:
+#   firmware auto        install fwupd firmware updates (the laptop is the only host likely to have
+#                        LVFS-supported devices; the Dell servers mostly are not).
+#   needrestart auto     let the apt hook restart services needing it, during the run.
+#   hold <packages>      freeze a package outright (it then stops receiving fixes through apt too).

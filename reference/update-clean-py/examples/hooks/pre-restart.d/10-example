@@ -1,0 +1,31 @@
+#!/bin/sh
+# Example pre-restart hook for update-clean --restart. Copy it (do not symlink) into
+# /etc/update-clean/hooks.d/pre-restart.d/ as root:
+#
+#   sudo install -d -m 0755 -o root -g root /etc/update-clean/hooks.d/pre-restart.d
+#   sudo install -m 0755 -o root -g root 10-example /etc/update-clean/hooks.d/pre-restart.d/10-example
+#
+# update-clean refuses a hook that is not owned by root, is writable by anyone else, is a symlink,
+# or lives in such a directory. Hooks run in name order. A non-zero exit ABORTS the restart before
+# anything is touched; a hook that runs past UPDATE_CLEAN_TIMEOUT seconds is terminated (exit 124).
+#
+# What a hook may rely on (all set by update-clean):
+#   UPDATE_CLEAN_ACTION    reboot | services
+#   UPDATE_CLEAN_PHASE     pre | post
+#   UPDATE_CLEAN_SERVICES  the units about to be restarted (action=services), space separated
+#   UPDATE_CLEAN_TIMEOUT   seconds this hook may run
+#   UPDATE_CLEAN_HOST      the host name
+set -eu
+
+echo "pre-restart hook: action=$UPDATE_CLEAN_ACTION host=$UPDATE_CLEAN_HOST"
+
+case "$UPDATE_CLEAN_ACTION" in
+  reboot)
+    # Do whatever must happen cleanly before the machine goes down: quiesce a database, drain a
+    # queue, tell a load balancer. Exit non-zero if it could not be done, to stop the reboot.
+    ;;
+  services)
+    echo "about to restart: $UPDATE_CLEAN_SERVICES"
+    ;;
+esac
+exit 0

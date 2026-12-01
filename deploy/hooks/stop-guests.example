@@ -1,0 +1,43 @@
+#!/bin/sh
+# stop-guests (EXAMPLE, edit before use): shut the guests down from the inside, then check libvirt says "shut off".
+#
+# Why a hook: a person with root installs this once; the policy can only name it. No guest password, key or token
+# ever enters the daemon, its argv, its logs or the policy. This file holds none either: the guest-shutdown tool
+# reads its own credentials from the account named below, in that account's own vault or environment.
+#
+# Edit the three values, then install (root-owned, mode 0755, not a symlink, no ".example" in the installed name):
+#   sudo install -m 0755 -o root -g root stop-guests.example /etc/overseer/hooks/stop-guests
+#
+# Never added here, on purpose: virsh destroy, killing QEMU, or any host-reboot fallback.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+OWNER=CHANGE-ME                # the account that owns the guest-shutdown tool and its credentials
+TOOL_DIR=/CHANGE/ME            # where that tool lives
+TOOL_CMD='python -m server_manager vm-shutdown --execute'   # a native, in-guest shutdown of every guest; plan-only without --execute
+WAIT_SECONDS=120               # how long to wait for libvirt to report "shut off"
+
+[ "$OWNER" != CHANGE-ME ] && [ "$TOOL_DIR" != /CHANGE/ME ] || { echo "stop-guests: edit OWNER and TOOL_DIR first" >&2; exit 1; }
+command -v virsh >/dev/null 2>&1 || exit 0
+
+running() { virsh -c qemu:///system list --name 2>/dev/null | sed '/^$/d'; }
+
+[ -n "$(running)" ] || { echo "stop-guests: nothing is running"; exit 0; }
+
+# The tool runs as its owner, never as root. Its own output goes to this hook's log.
+runuser -u "$OWNER" -- sh -c "cd '$TOOL_DIR' && $TOOL_CMD" || echo "stop-guests: the tool reported a problem; checking libvirt anyway" >&2
+
+waited=0
+while [ -n "$(running)" ] && [ "$waited" -lt "$WAIT_SECONDS" ]; do
+  sleep 5
+  waited=$((waited + 5))
+done
+
+left=$(running)
+if [ -n "$left" ]; then
+  echo "stop-guests: still running after ${WAIT_SECONDS}s, so the reboot is stopped (nothing is forced):" >&2
+  printf '  %s\n' $left >&2
+  exit 1
+fi
+echo "stop-guests: every guest is shut off"

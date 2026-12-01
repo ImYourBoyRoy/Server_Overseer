@@ -1,0 +1,525 @@
+// Mirrors the Rust structs in src-tauri/src/{inventory,probe}.rs. Keep the two in step.
+
+export type Failure = 'unreachable' | 'auth_failed' | 'host_key' | 'timeout' | 'other';
+
+export interface Address {
+  addr: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface Host {
+  id: string;
+  name: string;
+  role: string;
+  tags: string[];
+  user: string;
+  local: boolean;
+  /** `inventory` (Server_Manager, read-only), `app` (added here) or `local`. */
+  source: string;
+  removable: boolean;
+  port: number;
+  monitor: boolean;
+  refresh_minutes: number;
+  key_path: string;
+  /** Settings saved in this app are layered over what the inventory says. */
+  overridden: boolean;
+  /** The saved account whose user name the app signs in with (empty when none is chosen). */
+  login_account: string;
+  addresses: Address[];
+}
+
+export interface Fleet {
+  inventory_path: string | null;
+  warning: string | null;
+  hosts: Host[];
+}
+
+export interface AddressTest {
+  addr: string;
+  label: string;
+  enabled: boolean;
+  reachable: boolean;
+  ms: number | null;
+}
+
+export interface Facts {
+  hostname: string;
+  os: string;
+  kernel: string;
+  newest_kernel: string;
+  uptime_since: string;
+  load: string;
+  reboot_required: boolean;
+  reboot_pkgs: string[];
+  upgradable: number | null;
+  root_used: string;
+  mem_total_mb: number | null;
+  mem_avail_mb: number | null;
+  update_clean: string;
+  cores: number | null;
+}
+
+export interface AptAction {
+  kind: string;
+  package: string;
+  old: string | null;
+  new: string | null;
+}
+
+/** `update-clean --restart-report --json` (3.x hosts), the `restart` object inside the document. */
+export interface Verdict {
+  action: 'none' | 'restart-services' | 'reboot';
+  headline: string;
+  reasons: string[];
+  services: string[];
+  unsafe_services: string[];
+  services_known: boolean;
+  blockers: string[];
+  reboot_safe: boolean;
+  guests_stopped_first: string[];
+  notes: string[];
+  next_steps: string[];
+}
+
+export interface RestartDoc {
+  restart: Verdict;
+}
+
+/** `update-clean --plan --json` (3.x hosts). Only the parts the UI reads are typed. */
+export interface PlanDoc {
+  pending: boolean;
+  version?: string;
+  notes: string[];
+  violations: unknown[];
+  apt: {
+    upgrade: AptAction[];
+    autoremove: AptAction[];
+    fix_broken: unknown[];
+    rc_purge: { eligible: string[]; protected: string[] };
+    index_age_hours: number | null;
+  };
+  snap: { available: boolean; refresh: unknown[]; prune: unknown[]; error: string | null };
+  system: {
+    dkms_problems: string[];
+    required_services_down: string[];
+    firmware: { updates: unknown[] };
+  };
+  policy?: { rules: string[]; source: string | null };
+}
+
+export interface UpdateItem {
+  package: string;
+  old: string | null;
+  new: string;
+  repo: string;
+}
+
+export interface ServiceItem {
+  unit: string;
+  active: string;
+  sub: string;
+  enabled: string | null;
+  description: string;
+}
+
+export interface PortItem {
+  proto: string;
+  address: string;
+  port: number;
+  process: string | null;
+  pid: number | null;
+}
+
+export interface ContainerItem {
+  name: string;
+  image: string;
+  status: string;
+  ports: string;
+}
+
+export interface VmItem {
+  name: string;
+  state: string;
+}
+
+export interface ProcCount {
+  name: string;
+  count: number;
+}
+
+export interface CpuUse {
+  name: string;
+  pcpu: number;
+}
+
+export interface LoginSession {
+  user: string;
+  tty: string;
+  since: string;
+  from: string;
+}
+
+/** When a restart is acceptable on one host. Saved in the app; a host with none uses the defaults. */
+export interface BusyRules {
+  watch: string[];
+  cpu_percent: number;
+  vms: boolean;
+  sessions: boolean;
+  on_busy: 'warn' | 'block';
+}
+
+export interface OwnAddress {
+  addr: string;
+  label: string;
+}
+
+export interface WebResult {
+  addr: string;
+  port: number;
+  kind: 'http' | 'https' | 'none';
+  status: number | null;
+  server: string | null;
+}
+
+/** One mounted local disk (network shares and RAM disks are not listed). */
+export interface DiskItem {
+  device: string;
+  fstype: string;
+  mount: string;
+  size_bytes: number;
+  used_bytes: number;
+  avail_bytes: number;
+  percent: number;
+}
+
+export interface HostStatus {
+  id: string;
+  ok: boolean;
+  error: string | null;
+  error_kind: Failure | null;
+  via: string | null;
+  tests: AddressTest[];
+  facts: Facts | null;
+  updates: UpdateItem[];
+  services: ServiceItem[];
+  timers: ServiceItem[];
+  ports: PortItem[];
+  containers: ContainerItem[];
+  vms: VmItem[];
+  /** Addresses the server reports for itself (candidates to add to its connection). */
+  own_addresses: OwnAddress[];
+  /** Every mounted local disk, the root filesystem first. */
+  disks: DiskItem[];
+  /** Running program names with how many of each, busiest first. */
+  procs: ProcCount[];
+  /** The programs using the most CPU right now (100 = one core). */
+  busy_cpu: CpuUse[];
+  /** People logged in at a terminal. */
+  sessions: LoginSession[];
+  restart: RestartDoc | null;
+  plan: PlanDoc | null;
+  checked_at: number;
+}
+
+// ---- the daemon protocol (mirrors crates/overseer-proto) ---------------------------------------------
+
+/** What a before or after-reboot task does. Closed: there is no kind that carries a command. */
+export type TaskAction =
+  | { kind: 'wait_idle'; max_minutes: number }
+  | { kind: 'shutdown_vms'; names: string[]; timeout_minutes: number }
+  | { kind: 'stop_containers'; names: string[]; timeout_secs: number }
+  | { kind: 'start_vms'; names: string[] }
+  | { kind: 'start_containers'; names: string[] }
+  | { kind: 'run_hook'; name: string; timeout_minutes: number };
+
+export interface PolicyTask {
+  id: string;
+  title: string;
+  note: string;
+  enabled: boolean;
+  on_failure: 'stop' | 'continue';
+  action: TaskAction;
+  /** A label the author chose ("me", "claude"). */
+  source: string;
+  /** Set by the daemon: the account that last saved the task. */
+  added_by: string;
+  added_at: number;
+}
+
+/** The host's policy, kept and enforced by the daemon. */
+export interface Policy {
+  busy: BusyRules;
+  before_reboot: PolicyTask[];
+  after_reboot: PolicyTask[];
+}
+
+export interface BusyItemDto {
+  kind: string;
+  text: string;
+  detail: string | null;
+}
+
+export type SettingSection = 'Unit' | 'Service' | 'Timer';
+
+export interface UnitSetting {
+  section: SettingSection;
+  key: string;
+  value: string;
+}
+
+/** One allow-listed setting the daemon will accept for a unit, with what it means. */
+export interface SettingSpec {
+  section: SettingSection;
+  key: string;
+  kind: 'text' | 'time' | 'calendar' | 'bool' | 'number' | 'size' | 'percent' | 'choice';
+  list: boolean;
+  help: string;
+}
+
+/** What the daemon reports about one service or timer (`read_unit`, `set_override`, `remove_override`). */
+export interface UnitInfo {
+  name: string;
+  description: string;
+  active: string;
+  sub: string;
+  enabled: string;
+  fragment_path: string;
+  /** The package that owns the unit file, or empty. */
+  package: string;
+  dropins: string[];
+  documentation: string[];
+  triggers: string[];
+  triggered_by: string[];
+  since: string;
+  text: string;
+  text_clipped: boolean;
+  override_path: string;
+  override_settings: UnitSetting[];
+  override_foreign: boolean;
+  editable: boolean;
+  edit_note: string;
+  allowed: SettingSpec[];
+}
+
+export type ErrorCode = 'busy' | 'held' | 'refused' | 'stale' | 'invalid' | 'unauthorized' | 'unavailable' | 'internal';
+export type JobState = 'running' | 'ok' | 'failed' | 'interrupted';
+
+export interface JobRecord {
+  id: string;
+  summary: string;
+  state: JobState;
+  started: number;
+  ended: number | null;
+  exit: number | null;
+  requested_by: string;
+  note: string | null;
+}
+
+export interface StatusInfo {
+  daemon_version: string;
+  protocol: number;
+  host: string;
+  engine: string | null;
+  held: boolean;
+  running: JobRecord | null;
+}
+
+export type ApplyScope = { kind: 'all' } | { kind: 'packages'; names: string[] };
+
+export type Operation =
+  | { op: 'status' }
+  | { op: 'shutdown'; host: string }
+  | { op: 'get_policy' }
+  | { op: 'set_policy'; expect_revision: number; policy: Policy }
+  | { op: 'busy' }
+  | { op: 'read_unit'; unit: string }
+  | { op: 'set_override'; unit: string; settings: UnitSetting[] }
+  | { op: 'remove_override'; unit: string }
+  | { op: 'plan' }
+  | { op: 'verdict' }
+  | { op: 'apply'; scope: ApplyScope }
+  | { op: 'restart_services'; units: string[] }
+  | { op: 'reboot'; verdict_id: string }
+  | { op: 'list_jobs'; limit?: number }
+  | { op: 'job_log'; job_id: string; from: number }
+  | { op: 'hold' }
+  | { op: 'resume' }
+  | { op: 'interrupt' }
+  | { op: 'service_control'; unit: string; action: ServiceAction };
+
+export type Reply =
+  | { kind: 'status'; status: StatusInfo }
+  | { kind: 'plan'; doc: PlanDoc; exit: number }
+  | { kind: 'verdict'; verdict_id: string; doc: RestartDoc }
+  | { kind: 'accepted'; job_id: string }
+  | { kind: 'jobs'; jobs: JobRecord[] }
+  | { kind: 'job_log'; chunk: { lines: string[]; next: number; done: boolean } }
+  | { kind: 'unit'; unit: UnitInfo }
+  | { kind: 'policy'; revision: number; policy: Policy; hooks: string[]; problems: string[] }
+  | { kind: 'busy'; items: BusyItemDto[]; blocking: boolean; on_busy: 'warn' | 'block' }
+  | { kind: 'done' };
+
+export type CallFailure =
+  | { kind: 'not_installed'; message: string }
+  | { kind: 'not_in_group'; message: string }
+  | { kind: 'daemon_stopped'; message: string }
+  | { kind: 'unreachable'; message: string }
+  | { kind: 'remote'; code: ErrorCode; message: string }
+  | { kind: 'protocol'; message: string };
+
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
+
+/** Why a unit cannot be controlled from here (blocked), or what to warn about first (warn). */
+export interface Protection {
+  level: 'blocked' | 'warn';
+  text: string;
+}
+
+export interface TabDef {
+  id: string;
+  label: string;
+  /** A short count or word shown on the tab. */
+  badge?: string;
+  tone?: 'down' | 'warn' | 'info' | 'muted';
+}
+
+// ---- the device manager ------------------------------------------------------------------------------
+
+export interface StoredAddress {
+  addr: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface NewServer {
+  id: string;
+  user: string;
+  ssh_key: string;
+  role: string;
+  port: number;
+  addresses: StoredAddress[];
+  monitor: boolean;
+  refresh_minutes: number;
+}
+
+/** What the connection editor saves: every field, as the person left it. */
+export interface ConnectionInput {
+  user: string;
+  ssh_key: string;
+  port: number;
+  addresses: StoredAddress[];
+  monitor: boolean;
+  refresh_minutes: number;
+}
+
+export type KeyState = 'trusted' | 'new' | 'changed' | 'unknown';
+
+export interface AddressReport {
+  addr: string;
+  label: string;
+  enabled: boolean;
+  reachable: boolean;
+  ms: number | null;
+  host_key: KeyState;
+  fingerprints: string[];
+  login_ok: boolean;
+  login: string;
+}
+
+export interface ConnectionReport {
+  addresses: AddressReport[];
+  in_use: string | null;
+  user: string;
+  port: number;
+  key_path: string;
+  checked_at: number;
+}
+
+export interface SshKey {
+  path: string;
+  name: string;
+  comment: string;
+}
+
+export interface HostKeyInfo {
+  algorithm: string;
+  fingerprint: string;
+}
+
+export interface HostKeyScan {
+  keys: HostKeyInfo[];
+  known: boolean;
+  matches_known: boolean;
+}
+
+export interface FoundAddress {
+  addr: string;
+  label: string;
+}
+
+export interface Candidate {
+  name: string;
+  addresses: FoundAddress[];
+  os_hint: string;
+  banner: string;
+  sources: string[];
+}
+
+export interface Discovery {
+  candidates: Candidate[];
+  subnets: string[];
+  scanned: number;
+  tailscale: string;
+  already_added: string[];
+  tailscale_without_ssh: number;
+}
+
+export interface BundleInfo {
+  version: string;
+  path: string;
+}
+
+export interface InstallOptions {
+  install_engine: boolean;
+  install_policy: boolean;
+}
+
+export interface InstallProgress {
+  host: string;
+  line: string;
+}
+
+// ---- saved accounts (passwords live only in the system keyring and never reach the window) ----
+
+export interface Account {
+  id: string;
+  label: string;
+  username: string;
+  note: string;
+  has_password: boolean;
+}
+
+export interface Assignment {
+  /** The account whose user name the app signs in as. */
+  ssh?: string | null;
+  /** The account whose password is given to sudo. */
+  sudo?: string | null;
+}
+
+export interface AccountBook {
+  accounts: Account[];
+  assign: Record<string, Assignment>;
+  vault_ok: boolean;
+  vault_message: string;
+}
+
+export interface AccountInput {
+  id?: string | null;
+  label: string;
+  username: string;
+  note: string;
+  /** A new password, sent once to the backend and never kept. Omit to keep the saved one. */
+  password?: string | null;
+  clear_password: boolean;
+}

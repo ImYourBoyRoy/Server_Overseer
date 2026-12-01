@@ -1,0 +1,13 @@
+[package]
+name = "spike-cli"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "overseer-spike"
+path = "src/main.rs"
+
+[dependencies]
+spike-core = { path = "../core" }

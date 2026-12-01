@@ -1,0 +1,28 @@
+#!/bin/sh
+# guard-guests-off: refuse to go on while any virtual machine is still running.
+#
+# A CHECK ONLY. It stops nothing, forces nothing and reads no credential. Install it as a root-owned hook and
+# name it in the policy as the LAST "before the reboot" task, after the task that stops the guests:
+#
+#   sudo install -d -m 0755 /etc/overseer/hooks
+#   sudo install -m 0755 -o root -g root guard-guests-off /etc/overseer/hooks/guard-guests-off
+#
+# Exit 0: every guest is off (or this host has no libvirt). Exit 1: something is still running, so the reboot stops.
+# Transient CI guests show up here too while their run is live, which is the point: let the run finish, never kill it.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+command -v virsh >/dev/null 2>&1 || exit 0
+if ! live=$(virsh -c qemu:///system list --name 2>/dev/null); then
+  echo "guard-guests-off: could not ask libvirt which guests are running; not rebooting on a guess" >&2
+  exit 1
+fi
+live=$(printf '%s\n' "$live" | sed '/^$/d')
+if [ -n "$live" ]; then
+  echo "guard-guests-off: refusing to continue, these guests are still running:" >&2
+  printf '  %s\n' $live >&2
+  echo "Shut them down from inside first. No force-off is ever attempted." >&2
+  exit 1
+fi
+echo "guard-guests-off: no guest is running"
+exit 0

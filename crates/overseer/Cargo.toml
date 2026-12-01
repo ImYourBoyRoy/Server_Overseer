@@ -1,0 +1,27 @@
+[package]
+name = "overseer"
+description = "The Server Overseer command line: status, plan, apply, restart, reboot, jobs, hold, interrupt, and an SSH bridge for remote clients."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "overseer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "overseer"
+path = "src/main.rs"
+
+[dependencies]
+overseer-proto.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+overseer-exec = { path = "../overseer-exec" }
+overseerd = { path = "../overseerd" }
+tempfile.workspace = true
+nix.workspace = true

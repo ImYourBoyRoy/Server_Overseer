@@ -1,0 +1,17 @@
+[package]
+name = "spike-core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]   # cdylib: proves the core loads as a native library on Android
+
+[dependencies]
+ed25519-dalek = "3.0"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `ring` is the realistic cross-compile hazard: C and assembly compiled per target.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

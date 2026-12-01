@@ -1,0 +1,13 @@
+[package]
+name = "overseer-proto"
+description = "Typed operations and wire format shared by the Server Overseer executor, daemon, CLI and app. No I/O policy lives here."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util"] }

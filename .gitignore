@@ -1,0 +1,52 @@
+# Private continuity notes: never committed (see AGENTS.md).
+MEMORY.md
+
+# Secrets and local environment
+# Real fleet data stays on your machine; the repository carries only the *.example files.
+config/fleet.policy
+docs/rollouts/*
+!docs/rollouts/README.md
+config/credentials.local.toml
+.env
+.env.*
+!.env.example
+# Keys, certificates and the app's own saved settings, in case a config folder is ever pointed inside the repo
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+id_ecdsa*
+known_hosts
+accounts.json
+hosts.yaml
+rules.yaml
+.claude/settings.local.json
+config/private-terms.txt
+.venv/
+venv/
+
+# Build output
+target/
+dist/
+build/
+node_modules/
+*.egg-info/
+__pycache__/
+*.pyc
+
+# Misc
+*.log
+.DS_Store
+.coverage
+htmlcov/
+
+# Android/Gradle local state
+.gradle/
+local.properties
+*.apk
+*.aab

@@ -1,0 +1,30 @@
+[Unit]
+Description=Server Overseer root executor (typed operations only, no listener)
+Documentation=file:///usr/local/lib/overseer/README
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/overseer/overseer-exec --engine /usr/local/bin/update-clean
+User=root
+Restart=on-failure
+RestartSec=5
+# Never kill a running update on stop: the executor stops taking jobs, waits for the running one to
+# finish, and only then exits. KillMode=process keeps systemd from signalling the job's children.
+KillMode=process
+SendSIGKILL=no
+TimeoutStopSec=30min
+RuntimeDirectory=overseer
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+StateDirectory=overseer
+StateDirectoryMode=0700
+# apt, dpkg and DKMS need broad write access, so this unit is only lightly sandboxed. It has no network
+# listener; outbound traffic comes only from the tools it runs (apt downloading packages).
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+[Install]
+WantedBy=multi-user.target
