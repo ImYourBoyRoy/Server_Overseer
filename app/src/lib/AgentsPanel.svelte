@@ -41,12 +41,19 @@
   }
 
   const pending = $derived(agents.pending);
+  const autoCount = $derived(remote.reduce((n, h) => n + (agents.modeOf(h.id, 'apply') === 'auto' ? 1 : 0) + (agents.modeOf(h.id, 'restart') === 'auto' ? 1 : 0), 0));
+  // Closed while nothing is going on, so it costs one line; it opens by itself when an agent asks for something.
+  let open = $state(false);
+  $effect(() => {
+    if (pending.length) open = true;
+  });
 </script>
 
-<section class="agents" aria-label="AI agents">
-  <header>
-    <h3 class="eyebrow">AI agents {#if pending.length}<span class="count warn">{pending.length} waiting</span>{/if}</h3>
-  </header>
+<details class="agents" aria-label="AI agents" bind:open>
+  <summary class="head">
+    <span class="eyebrow">AI agents</span>
+    {#if pending.length}<span class="count warn">{pending.length} waiting</span>{:else}<span class="muted small">nothing waiting{autoCount ? ` · ${autoCount} setting${autoCount === 1 ? '' : 's'} on run-at-once` : ''}</span>{/if}
+  </summary>
 
   {#if pending.length}
     <ul class="waiting" aria-live="polite">
@@ -130,7 +137,7 @@
     </details>
   {/if}
   {#if agents.problem}<p class="problem" role="alert">{agents.problem}</p>{/if}
-</section>
+</details>
 
 <style>
   .agents {
@@ -138,6 +145,18 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
+  }
+  .head {
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    font-weight: 400;
+    font-size: inherit;
+  }
+  .head .eyebrow {
+    margin: 0;
   }
   .eyebrow {
     margin: 0 0 0.5rem;
@@ -242,13 +261,16 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
-  details {
+  details details {
     margin-top: 0.7rem;
   }
-  summary {
+  details details > summary {
     cursor: pointer;
     font-weight: 600;
     font-size: 0.9rem;
+  }
+  .waiting {
+    margin-top: 0.6rem !important;
   }
   table {
     border-collapse: collapse;

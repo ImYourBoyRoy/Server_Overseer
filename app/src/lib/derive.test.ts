@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { policyChanges, guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
+import { setupSteps, issueGroups, policyChanges, guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
 import type { HostStatus } from './types.ts';
 import type { BulkFacts } from './derive.ts';
 
@@ -536,4 +536,50 @@ test('saving a policy says in plain sentences what will change', () => {
   const gone = copy();
   gone.before_reboot = [task('b')];
   assert.deepEqual(policyChanges(base, gone), ['Removed before the reboot: T a.']);
+});
+
+test('an issue that has a fix offers it, and the same fix on several servers gets one button', () => {
+  const row = (host: string, over: Record<string, unknown> = {}) => ({ host, name: host, local: false, excluded: false, status: status(), restart: 'none' as const, freshness: 'current' as const, busyItems: 0, ...over });
+  const sec = status({ updates: [{ package: 'a', old: '1', new: '2', repo: 'x-security' }] });
+  const feed = fleetIssues([row('a', { status: sec }), row('b', { status: sec, restart: 'reboot' }), row('c', { restart: 'reboot' }), row('d', { freshness: 'missing' }), row('e', { status: sec, excluded: true })]);
+  const act = (host: string, text: RegExp) => feed.find((f) => f.host === host && text.test(f.text))?.act;
+  assert.deepEqual(act('a', /security/), { kind: 'updates', label: 'Install updates' });
+  assert.deepEqual(act('c', /restart/), { kind: 'reboot', label: 'Restart…' });
+  assert.deepEqual(act('d', /daemon/), { kind: 'daemon', label: 'Install daemon' });
+  assert.equal(act('e', /security/), undefined, 'a server left out of bulk actions gets no one-click update');
+  const groups = issueGroups(feed);
+  assert.deepEqual(groups.map((g) => [g.kind, g.hosts]), [['updates', ['a', 'b']], ['reboot', ['b', 'c']]]);
+  assert.equal(groups[0].label, 'Install updates on 2 servers');
+  assert.deepEqual(issueGroups(fleetIssues([row('x', { restart: 'reboot' })])), [], 'one server needs no group button');
+});
+
+test('the setup steps follow what is actually done, and say what to press', () => {
+  const ids = (i: Parameters<typeof setupSteps>[0]) => setupSteps(i).map((s) => `${s.id}:${s.done ? 'done' : 'todo'}`).join(' ');
+  assert.equal(ids({ remote: 0, withPassword: 0, daemonsInstalled: 0, bundleSignature: null }), 'servers:todo passwords:todo daemons:todo signing:todo');
+  assert.equal(setupSteps({ remote: 0, withPassword: 0, daemonsInstalled: 0, bundleSignature: null })[0].cta?.id, 'add');
+  const mid = setupSteps({ remote: 4, withPassword: 4, daemonsInstalled: 1, bundleSignature: 'unsigned' });
+  assert.equal(ids({ remote: 4, withPassword: 4, daemonsInstalled: 1, bundleSignature: 'unsigned' }), 'servers:done passwords:done daemons:todo signing:todo');
+  assert.deepEqual(mid[2].cta, { id: 'daemon', label: 'Install on 3' });
+  assert.equal(mid[3].optional, true);
+  assert.equal(ids({ remote: 4, withPassword: 4, daemonsInstalled: 4, bundleSignature: 'valid' }), 'servers:done passwords:done daemons:done signing:done');
+});
+
+test('trend samples are thinned, bounded and summarised in words', async () => {
+  const { appendSample, changeNote, sparkPoints, sampleOf, MAX_SAMPLES } = await import('./trends.ts');
+  const at = (t: number, disk: number) => ({ t, disk, mem: 50, load: 10 });
+  let list = appendSample([], at(1000, 40));
+  assert.equal(appendSample(list, at(1100, 41)), list, 'a sample under ten minutes after the last is not kept');
+  assert.equal(appendSample(list, at(900, 41)), list, 'nor one from the past');
+  list = appendSample(list, at(1700, 41));
+  assert.equal(list.length, 2);
+  let long = list;
+  for (let i = 0; i < MAX_SAMPLES + 20; i++) long = appendSample(long, at(2400 + i * 700, 42));
+  assert.equal(long.length, MAX_SAMPLES);
+  const week = [at(0, 70), at(86400, 72), at(86400 * 3, 74), at(86400 * 6, 76)];
+  assert.equal(changeNote(week, 'disk', 86400 * 7), 'up 6 points over 7 days');
+  assert.equal(changeNote([at(0, 50), at(1, 50), at(2, 51), at(3, 50)], 'disk', 4), 'steady');
+  assert.equal(changeNote([at(0, 50)], 'disk', 4), '');
+  assert.equal(sparkPoints([0, 50, null, 100], 100, 20), '0.0,20.0 33.3,10.0 100.0,0.0');
+  assert.equal(sparkPoints([5], 100, 20), '');
+  assert.equal(sampleOf({ ok: false } as never), null);
 });

@@ -1,6 +1,8 @@
 <script lang="ts">
   import BusyCard from './BusyCard.svelte';
-  import { ago, bytesText, errorHint, gaugeTone, percent, upFor } from './derive.ts';
+  import Spark from './Spark.svelte';
+  import { changeNote, readSamples } from './trends.ts';
+  import { ago, bytesText, errorHint, fullestDisk, gaugeTone, percent, upFor } from './derive.ts';
   import type { BusyReport } from './derive.ts';
   import type { HostDaemon } from './daemon.svelte.ts';
   import type { Attention, TabId } from './derive.ts';
@@ -38,8 +40,11 @@
   const tasks = $derived(items.filter((i) => !i.quiet));
   const notes = $derived(items.filter((i) => i.quiet));
 
+  const samples = $derived((void status?.checked_at, readSamples(host.id)));
+  const trend = (k: 'disk' | 'mem' | 'load') => changeNote(samples, k, now / 1000);
   const disks = $derived(status?.disks ?? []);
   const rootOnly = $derived(disks.length === 0 ? percent(facts?.root_used) : null);
+  const fullest = $derived(fullestDisk(status) ?? { percent: 0, mount: '/' });
   let allDisks = $state(false);
   const shownDisks = $derived(allDisks ? disks : disks.slice(0, 4));
   const loadPct = $derived.by(() => {
@@ -118,12 +123,14 @@
             <div class="gauge" role="meter" aria-label="Memory used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={memUsed}>
               <div class="head"><span>Memory</span><b>{gb(facts.mem_total_mb - facts.mem_avail_mb)} of {gb(facts.mem_total_mb)} GB</b></div>
               <div class="track"><div class="fill {gaugeTone(memUsed)}" style:width="{memUsed}%"></div></div>
+              {#if trend('mem')}<Spark values={samples.map((s) => s.mem)} tone={gaugeTone(memUsed) === 'ok' ? 'ok' : gaugeTone(memUsed)} label="Memory over time: {trend('mem')}" /><p class="trend">{trend('mem')}</p>{/if}
             </div>
           {/if}
           {#if loadPct !== null}
             <div class="gauge" role="meter" aria-label="Load per core" aria-valuemin="0" aria-valuemax="100" aria-valuenow={loadPct}>
               <div class="head"><span>CPU load</span><b title="1, 5 and 15 minute averages">{facts.load.split(' ')[0]} on {facts.cores} cores</b></div>
               <div class="track"><div class="fill {gaugeTone(loadPct)}" style:width="{loadPct}%"></div></div>
+              {#if trend('load')}<Spark values={samples.map((s) => s.load)} tone={gaugeTone(loadPct) === 'ok' ? 'ok' : gaugeTone(loadPct)} label="Load over time: {trend('load')}" /><p class="trend">{trend('load')}</p>{/if}
             </div>
           {/if}
           {#if up}<p class="uptime"><span>Up for</span> <b>{up}</b></p>{/if}
@@ -145,6 +152,9 @@
               <div class="track"><div class="fill {gaugeTone(d.percent)}" style:width="{d.percent}%"></div></div>
             </div>
           {/each}
+          {#if trend('disk')}
+            <div class="diskTrend"><Spark values={samples.map((s) => s.disk)} tone={fullest.percent >= 90 ? 'down' : fullest.percent >= 75 ? 'warn' : 'ok'} label="Fullest disk over time: {trend('disk')}" /><p class="trend">Fullest disk {trend('disk')}</p></div>
+          {/if}
           {#if disks.length > 4}
             <button class="link more" onclick={() => (allDisks = !allDisks)}>{allDisks ? 'Show fewer' : `Show ${disks.length - 4} more`}</button>
           {/if}
@@ -228,6 +238,14 @@
     font-family: var(--mono);
     font-size: 0.84rem;
     overflow-wrap: anywhere;
+  }
+  .trend {
+    margin: 0.1rem 0 0;
+    color: var(--muted);
+    font-size: 0.78rem;
+  }
+  .diskTrend {
+    margin-top: 0.3rem;
   }
   .uptime {
     margin: 0;

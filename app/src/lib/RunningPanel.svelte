@@ -62,7 +62,7 @@
           </li>
         {/each}
       </ul>
-      <p class="muted">libvirt guests. Starting and stopping them from here is not available yet; shut them down with the documented graceful workflow.</p>
+      <p class="muted">libvirt guests. They are stopped cleanly, from inside, before a reboot by the guest tasks on the Rules tab; individual start and stop is not offered here.</p>
     </section>
   {/if}
 

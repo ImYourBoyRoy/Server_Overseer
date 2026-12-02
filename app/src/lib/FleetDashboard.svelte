@@ -6,10 +6,12 @@
   import type { Item, Run } from './bulkrun.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import { viewFor } from './daemon.svelte.ts';
-  import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, fleetIssues, fleetTotals, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor, verdictOf } from './derive.ts';
+  import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, fleetIssues, fleetTotals, issueGroups, setupSteps, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor, verdictOf } from './derive.ts';
   import type { TabId } from './derive.ts';
   import AgentsPanel from './AgentsPanel.svelte';
   import RunPanel from './RunPanel.svelte';
+  import SetupChecklist from './SetupChecklist.svelte';
+  import { getPref, setPref } from './prefs.ts';
   import StatusPill from './StatusPill.svelte';
   import type { AccountBook, BusyRules, Host, HostStatus } from './types.ts';
 
@@ -25,6 +27,7 @@
     onaccounts,
     onprobe,
     onrefresh,
+    onadd,
     refreshing = false,
   }: {
     hosts: Host[];
@@ -42,6 +45,7 @@
     /** The read-only status check for one host; the window shows what it returns. */
     onprobe: (id: string) => Promise<HostStatus>;
     onrefresh: () => void;
+    onadd: () => void;
     refreshing?: boolean;
   } = $props();
 
@@ -192,6 +196,21 @@
   const issues = $derived(
     fleetIssues(rows.map((r) => ({ host: r.host.id, name: r.host.name, local: r.host.local, excluded: r.excluded, status: r.status, restart: r.restart, freshness: r.freshness, busyItems: r.report.items.length }))),
   );
+  const groups = $derived(issueGroups(issues));
+  const steps = $derived(setupSteps({ remote: remoteCount, withPassword: sudoReady, daemonsInstalled: rows.filter((r) => !r.host.local && (r.freshness === 'current' || r.freshness === 'outdated')).length, bundleSignature }));
+  let setupHidden = $state(getPref('setup.hidden') === '1');
+  const showSetup = $derived(!setupHidden && steps.some((s) => !s.optional && !s.done));
+  function setupAction(id: 'add' | 'accounts' | 'daemon') {
+    if (id === 'add') onadd();
+    else if (id === 'accounts') onaccounts();
+    else fix('daemon', rows.filter((r) => !r.host.local && r.freshness === 'missing').map((r) => r.host.id));
+  }
+  /** Select the servers a fix applies to and open its confirmation: one click from the list, one to confirm. */
+  function fix(kind: BulkKind, hostIds: string[]) {
+    if (working) return;
+    sel = Object.fromEntries(hostIds.filter((h) => rows.some((r) => r.host.id === h)).map((h) => [h, true]));
+    ask(kind);
+  }
   let allIssues = $state(false);
   const shownIssues = $derived(allIssues ? issues : issues.slice(0, 6));
   const newest = $derived(Math.max(0, ...rows.map((r) => r.status?.checked_at ?? 0)));
@@ -215,6 +234,10 @@
       <button class="secondary" onclick={onaccounts}>Accounts…</button>
     </div>
   </header>
+
+  {#if showSetup}
+    <SetupChecklist {steps} oncta={setupAction} ondismiss={() => { setupHidden = true; setPref('setup.hidden', '1'); }} />
+  {/if}
 
   <section class="overview" aria-label="Fleet overview">
     <div class="panel">
@@ -254,13 +277,22 @@
       {#if issues.length === 0}
         <p class="calm"><span aria-hidden="true">✓</span> Nothing needs a person right now.</p>
       {:else}
+        {#if groups.length}
+          <p class="groups">
+            {#each groups as g (g.kind)}<button class="fixall" disabled={working} onclick={() => fix(g.kind, g.hosts)}>{g.label}</button>{/each}
+          </p>
+        {/if}
         <ul class="issues">
           {#each shownIssues as i, n (i.host + i.text + n)}
             <li>
               <span class="dot {i.tone}" aria-hidden="true"></span>
               <button class="link" onclick={() => onselect(i.host, i.go)}>{i.name}</button>
-              <span>{i.text}</span>
-              <span class="sr">{i.tone === 'down' ? 'Urgent' : i.tone === 'warn' ? 'Needs attention' : 'For information'}</span>
+              <span>{i.text}<span class="sr"> {i.tone === 'down' ? 'Urgent' : i.tone === 'warn' ? 'Needs attention' : 'For information'}</span></span>
+              {#if i.act}
+                <button class="fix" disabled={working} onclick={() => fix(i.act!.kind, [i.host])}>{i.act.label}</button>
+              {:else}
+                <button class="link small" onclick={() => onselect(i.host, i.go)}>Open</button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -269,27 +301,19 @@
     </div>
   </section>
 
-  <section class="actions" aria-label="Actions on selected servers">
-    <div class="pick" role="group" aria-label="Select servers">
-      <span class="muted small">Select</span>
-      <button class="chip" onclick={() => selectWhere((r) => !r.excluded)}>All</button>
-      <button class="chip" onclick={() => selectWhere((r) => r.facts.updates > 0 && !r.excluded)}>With updates</button>
-      <button class="chip" onclick={() => selectWhere((r) => r.restart === 'reboot' && !r.excluded)}>Needing a restart</button>
-      <button class="chip" onclick={() => selectWhere((r) => r.freshness === 'outdated')}>Old daemon</button>
-      <button class="chip" onclick={() => (sel = {})} disabled={chosen.length === 0}>None</button>
-    </div>
-    <div class="do">
-      <span class="muted small">{chosen.length} selected</span>
-      <button disabled={chosen.length === 0 || working} onclick={() => ask('daemon')}>Install / update daemon</button>
-      <button disabled={chosen.length === 0 || working} onclick={() => ask('updates')}>Install updates</button>
-      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => ask('reboot')}>Restart…</button>
-      <button class="warnbtn" disabled={chosen.length === 0 || working} onclick={() => ask('shutdown')}>Shut down…</button>
-    </div>
-  </section>
+  <RunPanel part="active" onselect={(id) => onselect(id)} onretry={retry} />
 
   <AgentsPanel {hosts} {now} onselect={(id) => onselect(id)} />
 
-  <RunPanel onselect={(id) => onselect(id)} onretry={retry} />
+  <div class="pick" role="group" aria-label="Select servers to act on together">
+    <span class="muted small">Select</span>
+    <button class="chip" onclick={() => selectWhere((r) => !r.excluded)}>All</button>
+    <button class="chip" onclick={() => selectWhere((r) => r.facts.updates > 0 && !r.excluded)}>With updates</button>
+    <button class="chip" onclick={() => selectWhere((r) => r.restart === 'reboot' && !r.excluded)}>Needing a restart</button>
+    <button class="chip" onclick={() => selectWhere((r) => r.freshness === 'outdated')}>Old daemon</button>
+    {#if chosen.length}<button class="chip" onclick={() => (sel = {})}>None</button>{/if}
+    {#if !chosen.length}<span class="muted small">or tick servers below to act on several at once</span>{/if}
+  </div>
 
   <div class="grid" role="table" aria-label="Servers">
     <div class="g head" role="row">
@@ -303,7 +327,7 @@
       <span class="c-mem" role="columnheader">Memory</span>
       <span role="columnheader">Needs</span>
       <span class="c-acct" role="columnheader">sudo account</span>
-      <span class="c-bulk" role="columnheader">Bulk actions</span>
+      <span class="c-bulk" role="columnheader">In bulk</span>
     </div>
     {#each rows as r (r.host.id)}
       <div class="g" role="row" class:picked={sel[r.host.id]} class:out={r.excluded}>
@@ -364,6 +388,19 @@
       </div>
     {/each}
   </div>
+
+  <RunPanel part="history" onselect={(id) => onselect(id)} onretry={retry} />
+
+  {#if chosen.length}
+    <div class="actionbar" role="region" aria-label="Actions on {chosen.length} selected">
+      <span class="count"><b>{chosen.length}</b> selected</span>
+      <button disabled={working} onclick={() => ask('updates')}>Install updates</button>
+      <button class="warnbtn" disabled={working} onclick={() => ask('reboot')}>Restart…</button>
+      <button class="warnbtn" disabled={working} onclick={() => ask('shutdown')}>Shut down…</button>
+      <button class="secondary" disabled={working} onclick={() => ask('daemon')}>Daemon…</button>
+      <button class="secondary" onclick={() => (sel = {})}>Clear</button>
+    </div>
+  {/if}
 </div>
 
 <ConfirmDialog
@@ -390,20 +427,22 @@
     {#if vmNote}<p>{vmNote} of them shut their virtual machines down neatly first (never forced).</p>{/if}
   {/if}
 
-  {#if confirming && doing.length}
-    <fieldset class="limits">
-      <legend>Pace and safety</legend>
-      <label>Work on up to <input type="number" min="1" max="8" bind:value={limits.maxParallel} aria-label="Servers at a time" /> server{limits.maxParallel === 1 ? '' : 's'} at a time</label>
-      <label>Stop starting new servers after <input type="number" min="0" max="50" bind:value={limits.stopAfter} aria-label="Failures before stopping" /> failure{limits.stopAfter === 1 ? '' : 's'} <span class="muted small">(0 = never)</span></label>
-      {#if doing.length > 1}
-        <label>Start with <input type="number" min="0" max="3" bind:value={limits.canary} aria-label="Servers to try first" /> server{limits.canary === 1 ? '' : 's'} first, and carry on only if {limits.canary === 1 ? 'it succeeds' : 'they all succeed'} <span class="muted small">(0 = no canary)</span></label>
-      {/if}
-      {#if confirming === 'reboot'}
-        <label>Wait up to <input type="number" min="1" max="120" bind:value={limits.backMinutes} aria-label="Minutes to wait for a server to come back" /> minutes for each server to come back</label>
-      {/if}
-      {#if together}<p class="warnline small">More than one at a time can take several servers offline together. One at a time is the safe default.</p>{/if}
-      <p class="muted small">Servers already under way are never interrupted by the breaker or by Stop; they are left to finish. Your choice is remembered for next time.</p>
-    </fieldset>
+  {#if confirming && (doing.length > 1 || confirming === 'reboot')}
+    <details class="pace" open={together}>
+      <summary>Pace and safety: {doing.length > 1 ? `${limits.maxParallel} at a time · ${limits.stopAfter ? `stops after ${limits.stopAfter} failure${limits.stopAfter === 1 ? '' : 's'}` : 'never stops early'}${limits.canary ? ` · ${limits.canary} canary first` : ''}` : `waits up to ${limits.backMinutes} min`}<span class="muted small"> · change</span></summary>
+      <fieldset class="limits">
+        {#if doing.length > 1}
+          <label>Work on up to <input type="number" min="1" max="8" bind:value={limits.maxParallel} aria-label="Servers at a time" /> server{limits.maxParallel === 1 ? '' : 's'} at a time</label>
+          <label>Stop starting new servers after <input type="number" min="0" max="50" bind:value={limits.stopAfter} aria-label="Failures before stopping" /> failure{limits.stopAfter === 1 ? '' : 's'} <span class="muted small">(0 = never)</span></label>
+          <label>Start with <input type="number" min="0" max="3" bind:value={limits.canary} aria-label="Servers to try first" /> server{limits.canary === 1 ? '' : 's'} first, and carry on only if {limits.canary === 1 ? 'it succeeds' : 'they all succeed'} <span class="muted small">(0 = no canary)</span></label>
+        {/if}
+        {#if confirming === 'reboot'}
+          <label>Wait up to <input type="number" min="1" max="120" bind:value={limits.backMinutes} aria-label="Minutes to wait for a server to come back" /> minutes for each server to come back</label>
+        {/if}
+        {#if together}<p class="warnline small">More than one at a time can take several servers offline together. One at a time is the safe default.</p>{/if}
+        <p class="muted small">Servers already under way are never interrupted by the breaker or by Stop; they are left to finish. Your choice is remembered for next time.</p>
+      </fieldset>
+    </details>
   {/if}
 
   {#if doing.length}
@@ -726,7 +765,7 @@
   }
   @container (min-width: 60rem) {
     .overview {
-      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
     }
   }
   .panel {
@@ -800,7 +839,7 @@
   }
   .issues li {
     display: grid;
-    grid-template-columns: 0.6rem minmax(5rem, 9rem) minmax(0, 1fr) auto;
+    grid-template-columns: 0.6rem minmax(3.5rem, 6rem) minmax(0, 1fr) auto;
     gap: 0.6rem;
     align-items: center;
     padding: 0.4rem 0;
@@ -830,14 +869,10 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    margin: 0.8rem 0;
+    margin: 0.5rem 0 0.8rem;
     padding: 0.6rem 0.8rem 0.7rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-  }
-  .limits legend {
-    padding: 0 0.4rem;
-    font-weight: 600;
   }
   .limits label {
     display: flex;
@@ -872,5 +907,61 @@
     color: var(--muted);
     font-size: 0.72rem;
     font-weight: 600;
+  }
+  .groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0 0 0.5rem;
+  }
+  .fixall,
+  .fix {
+    padding: 0.2rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .fixall {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .fix:hover:not(:disabled),
+  .fixall:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+  .fix:disabled,
+  .fixall:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .actionbar {
+    position: sticky;
+    bottom: 0.4rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    z-index: 2;
+  }
+  .actionbar .count {
+    margin-right: auto;
+    font-size: 0.9rem;
+  }
+  .pace > summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.9rem;
+    margin: 0.6rem 0 0;
   }
 </style>

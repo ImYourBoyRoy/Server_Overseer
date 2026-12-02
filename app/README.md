@@ -7,11 +7,14 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
 
 ## The fleet pages
 
-- **Fleet overview:** a health bar, a "needs you" list (unreachable, full disks, failed services, restarts, security
-  updates) and one row per server: health, daemon version and whether a newer one is available, uptime, load against
-  cores, fullest disk, memory, what it needs and which sudo account it uses. Select servers for bulk actions:
+- **Fleet overview:** a getting-started checklist until the servers, sudo passwords and daemons are set up (hide it
+  when you like), a health bar, a "needs you" list (unreachable, full disks, failed services, restarts, security
+  updates) with a one-click fix beside each item that has one ("Install updates", "Restart…", "Install daemon") and one
+  button when the same fix applies to several servers, which opens the confirmation with them already chosen and one row per server: health, daemon version and whether a newer one is available, uptime, load against
+  cores, fullest disk, memory, what it needs and which sudo account it uses. Tick servers (or use the quick selections) and a bar of actions appears at the bottom; nothing is shown until something is ticked. Bulk actions:
   install or update the daemon (installs it where missing), install updates, restart, shut down. Restart and shut
   down need a typed confirmation, and each server follows its own before/after-restart tasks and busy rules.
+- **Trends:** each server's Overview shows how its fullest disk, memory and load have moved (a sample every ten minutes or so, kept in the window's own storage), with a one-line summary such as "up 6 points over 5 days".
 - **Runs:** every bulk action is a tracked run. Choose how many servers are worked on at once (1 to 8; a restart
   defaults to one at a time), how many servers to try first as a canary (carry on only if they all succeed), and
   after how many failures to stop starting new ones; servers already under way are never interrupted. Anything a

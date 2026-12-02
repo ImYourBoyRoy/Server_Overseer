@@ -831,6 +831,12 @@ export function fleetTotals(rows: { status: HostStatus | undefined; freshness: D
 
 // ---- the fleet's attention feed -----------------------------------------------------------------------------
 
+/** A one-click fix for an issue: it opens the confirmation for that action with the server already chosen. */
+export interface IssueAct {
+  kind: BulkKind;
+  label: string;
+}
+
 export interface FleetIssue {
   host: string;
   name: string;
@@ -838,6 +844,7 @@ export interface FleetIssue {
   text: string;
   /** Where "Open" goes on that host. */
   go: TabId;
+  act?: IssueAct;
 }
 
 export interface FleetIssueInput {
@@ -860,7 +867,7 @@ export function fleetIssues(rows: FleetIssueInput[]): FleetIssue[] {
   for (const r of rows) {
     const s = r.status;
     if (!s) continue;
-    const add = (tone: FleetIssue['tone'], text: string, go: TabId) => out.push({ host: r.host, name: r.name, tone, text, go });
+    const add = (tone: FleetIssue['tone'], text: string, go: TabId, act?: IssueAct) => out.push({ host: r.host, name: r.name, tone, text, go, act: r.excluded && act?.kind !== 'daemon' ? undefined : act });
     if (!s.ok) {
       add('down', 'Cannot be reached.', 'connection');
       continue;
@@ -869,10 +876,10 @@ export function fleetIssues(rows: FleetIssueInput[]): FleetIssue[] {
     if (full && full.percent >= 90) add(full.percent >= 95 ? 'down' : 'warn', `${full.mount === '/' ? 'The root disk' : `The disk at ${full.mount}`} is ${full.percent}% full.`, 'overview');
     const failed = s.services.filter((x) => x.active === 'failed').length;
     if (failed) add('down', `${plural1(failed, 'service has', 'services have')} failed.`, 'services');
-    if (r.restart === 'reboot') add('warn', 'A restart is recommended.', 'overview');
+    if (r.restart === 'reboot') add('warn', 'A restart is recommended.', 'overview', { kind: 'reboot', label: 'Restart…' });
     const security = s.updates.filter((u) => isSecurityRepo(u.repo)).length;
-    if (security) add('warn', `${plural1(security, 'security update is', 'security updates are')} waiting.`, 'updates');
-    if (!r.local && (r.freshness === 'outdated' || r.freshness === 'missing')) add('info', r.freshness === 'missing' ? 'The daemon is not installed.' : 'The daemon can be updated.', 'overview');
+    if (security) add('warn', `${plural1(security, 'security update is', 'security updates are')} waiting.`, 'updates', { kind: 'updates', label: 'Install updates' });
+    if (!r.local && (r.freshness === 'outdated' || r.freshness === 'missing')) add('info', r.freshness === 'missing' ? 'The daemon is not installed.' : 'The daemon can be updated.', 'overview', { kind: 'daemon', label: r.freshness === 'missing' ? 'Install daemon' : 'Update daemon' });
     if (r.excluded) add('info', 'Left out of bulk actions.', 'overview');
   }
   const rank = { down: 0, warn: 1, info: 2 } as const;
@@ -952,3 +959,80 @@ export function policyChanges(saved: Policy, edited: Policy): string[] {
 }
 
 type PolicyTaskLike = Policy['before_reboot'][number];
+
+export interface IssueGroup {
+  kind: BulkKind;
+  label: string;
+  hosts: string[];
+}
+
+const GROUP_LABEL: Record<BulkKind, (n: number) => string> = {
+  updates: (n) => `Install updates on ${n} servers`,
+  reboot: (n) => `Restart ${n} servers`,
+  daemon: (n) => `Update the daemon on ${n} servers`,
+  shutdown: (n) => `Shut down ${n} servers`,
+};
+
+/** When the same fix applies to two or more servers, one button for all of them. */
+export function issueGroups(issues: FleetIssue[]): IssueGroup[] {
+  const byKind = new Map<BulkKind, string[]>();
+  for (const i of issues) {
+    if (!i.act) continue;
+    const list = byKind.get(i.act.kind) ?? [];
+    if (!list.includes(i.host)) list.push(i.host);
+    byKind.set(i.act.kind, list);
+  }
+  return [...byKind].filter(([, hosts]) => hosts.length >= 2).map(([kind, hosts]) => ({ kind, label: GROUP_LABEL[kind](hosts.length), hosts }));
+}
+
+// ---- getting started -------------------------------------------------------------------------------------------
+
+export interface SetupInput {
+  remote: number;
+  withPassword: number;
+  daemonsInstalled: number;
+  /** `valid`, `unsigned`, ... as the app reports the bundle; null when no bundle is built. */
+  bundleSignature: string | null;
+}
+
+export interface SetupStep {
+  id: 'servers' | 'passwords' | 'daemons' | 'signing';
+  title: string;
+  detail: string;
+  done: boolean;
+  optional: boolean;
+  /** The button that does it, when the app can. */
+  cta: { id: 'add' | 'accounts' | 'daemon'; label: string } | null;
+}
+
+/** What is left before the app is fully useful. The first three are needed; signing is a safeguard. */
+export function setupSteps(i: SetupInput): SetupStep[] {
+  const none = i.remote === 0;
+  return [
+    { id: 'servers', title: 'Add your servers', detail: none ? 'Nothing but this device is listed yet.' : `${i.remote} server${i.remote === 1 ? '' : 's'} listed.`, done: !none, optional: false, cta: none ? { id: 'add', label: 'Add a server' } : null },
+    {
+      id: 'passwords',
+      title: 'Save a sudo password for each server',
+      detail: none ? 'After the servers are added.' : i.withPassword >= i.remote ? 'Saved in the system keyring for every server.' : `${i.withPassword} of ${i.remote} have one. It lives only in the system keyring and is used only by sudo, over SSH.`,
+      done: !none && i.withPassword >= i.remote,
+      optional: false,
+      cta: !none && i.withPassword < i.remote ? { id: 'accounts', label: 'Open Accounts' } : null,
+    },
+    {
+      id: 'daemons',
+      title: 'Install the daemon on each server',
+      detail: none ? 'After the servers are added.' : i.daemonsInstalled >= i.remote ? 'Running everywhere.' : `${i.daemonsInstalled} of ${i.remote} have it. It is what updates, restarts and agents go through.`,
+      done: !none && i.daemonsInstalled >= i.remote,
+      optional: false,
+      cta: !none && i.daemonsInstalled < i.remote ? { id: 'daemon', label: `Install on ${i.remote - i.daemonsInstalled}` } : null,
+    },
+    {
+      id: 'signing',
+      title: 'Sign the install bundle',
+      detail: i.bundleSignature === 'valid' ? 'The bundle is signed by your pinned release key.' : i.bundleSignature === null ? 'No bundle is built yet (deploy/build-bundle.sh).' : 'The bundle is not signed by a pinned key. Create a release key and rebuild it (deploy/README.md).',
+      done: i.bundleSignature === 'valid',
+      optional: true,
+      cta: null,
+    },
+  ];
+}

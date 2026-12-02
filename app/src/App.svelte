@@ -4,6 +4,7 @@
   import { ago, levelOf, summarize } from './lib/derive.ts';
   import type { Level, TabId } from './lib/derive.ts';
   import { agents } from './lib/agents.svelte.ts';
+  import { recordSample } from './lib/trends.ts';
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import FleetDashboard from './lib/FleetDashboard.svelte';
@@ -62,6 +63,7 @@
     busy[host.id] = true;
     try {
       statuses[host.id] = await probeHost(host.id);
+      recordSample(host.id, statuses[host.id]);
     } catch (e) {
       statuses[host.id] = failed(host.id, String(e));
     } finally {
@@ -195,7 +197,7 @@
       </nav>
       <main class="pane">
         {#if mode === 'fleet'}
-          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} refreshing={refreshingAll} />
+          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} onadd={() => (dialog = { kind: 'add' })} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
           <AccountsPage {hosts} onchanged={accountsChanged} />
         {:else if current}

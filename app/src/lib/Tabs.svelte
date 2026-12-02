@@ -45,6 +45,7 @@
     gap: 0.15rem;
     border-bottom: 1px solid var(--border);
     overflow-x: auto;
+    scrollbar-width: thin;
     flex-shrink: 0;
   }
   .tab {

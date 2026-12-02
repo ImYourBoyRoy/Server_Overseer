@@ -6,7 +6,7 @@
   import { duration } from './derive.ts';
   import { notificationsOn, setNotificationsOn } from './notify.ts';
 
-  let { onselect, onretry }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void } = $props();
+  let { onselect, onretry, part = 'both' }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void; part?: 'active' | 'history' | 'both' } = $props();
 
   let tick = $state(Date.now());
   $effect(() => {
@@ -57,7 +57,7 @@
   </ul>
 {/snippet}
 
-{#if active}
+{#if active && part !== 'history'}
   <section class="run card" aria-label="{active.title} progress" aria-live="polite">
     <header>
       <div>
@@ -81,6 +81,7 @@
   </section>
 {/if}
 
+{#if part !== 'active'}
 <details class="history card">
   <summary>
     <span class="eyebrow">Past runs</span>
@@ -115,6 +116,7 @@
   </div>
   {#if bulk.problem}<p class="note" role="alert">{bulk.problem}</p>{/if}
 </details>
+{/if}
 
 <style>
   .card {

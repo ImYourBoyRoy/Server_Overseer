@@ -16,7 +16,7 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 - `crates/` and `deploy/`: the daemon (`overseer-proto`, `overseer-exec`, `overseerd`) and the `overseer` CLI, with a
   static musl bundle and installer. 98 workspace tests, against a fake engine and a recording stand-in for `ssh`.
 - `app/`: the Linux desktop app: Fleet overview, Accounts, per-host Overview, Updates, Services, Network, Running,
-  Rules, Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. 85 backend and 76 frontend tests; 115 daemon-workspace tests; one platform.
+  Rules, Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. 85 backend and 79 frontend tests; 115 daemon-workspace tests; one platform.
 - `spike/`: build proof for Linux, Android, Windows CLI, macOS CLI (not product features).
 - **Not built:** the Rust update engine, signed device commands and pairing, the MCP server and approval modes,
   named waves and rings, update windows and schedules, phone notifications, other
