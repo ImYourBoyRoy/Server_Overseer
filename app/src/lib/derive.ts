@@ -911,3 +911,44 @@ export function guestHookState(hooks: string[], p: Policy | null): GuestHookStat
     ready: stopInstalled && guardInstalled && stopI >= 0 && guardI > stopI,
   };
 }
+
+// ---- what saving a policy would change ------------------------------------------------------------------------
+
+/** The differences between the saved policy and an edited one, one plain sentence each, in the order a person reads
+ * them: the busy rules first, then the before and after tasks. Empty when nothing differs. */
+export function policyChanges(saved: Policy, edited: Policy): string[] {
+  const out: string[] = [];
+  const b0 = saved.busy;
+  const b1 = edited.busy;
+  const added = b1.watch.filter((w) => !b0.watch.includes(w));
+  const removed = b0.watch.filter((w) => !b1.watch.includes(w));
+  if (added.length) out.push(`Busy rules: now also watching ${added.join(', ')}.`);
+  if (removed.length) out.push(`Busy rules: no longer watching ${removed.join(', ')}.`);
+  if (b0.cpu_percent !== b1.cpu_percent) out.push(`Busy rules: the CPU threshold goes from ${b0.cpu_percent}% to ${b1.cpu_percent}%${b1.cpu_percent === 0 ? ' (off)' : ''}.`);
+  if (b0.vms !== b1.vms) out.push(`Busy rules: running virtual machines ${b1.vms ? 'now count as busy' : 'no longer count as busy'}.`);
+  if (b0.sessions !== b1.sessions) out.push(`Busy rules: people signed in ${b1.sessions ? 'now count as busy' : 'no longer count as busy'}.`);
+  if (b0.on_busy !== b1.on_busy) out.push(`Busy rules: a busy host will ${b1.on_busy === 'block' ? 'now refuse restarts (block)' : 'now only warn before restarts'}.`);
+  const phases: [string, PolicyTaskLike[], PolicyTaskLike[]][] = [
+    ['before the reboot', saved.before_reboot, edited.before_reboot],
+    ['after the reboot', saved.after_reboot, edited.after_reboot],
+  ];
+  for (const [where, a, b] of phases) {
+    const was = new Map(a.map((t) => [t.id, t]));
+    const now = new Map(b.map((t) => [t.id, t]));
+    for (const t of b) if (!was.has(t.id)) out.push(`Added ${where}: ${t.title} (${taskSummary(t.action)}).`);
+    for (const t of a) if (!now.has(t.id)) out.push(`Removed ${where}: ${t.title}.`);
+    for (const t of b) {
+      const o = was.get(t.id);
+      if (!o) continue;
+      if (o.enabled !== t.enabled) out.push(`${t.enabled ? 'Turned on' : 'Turned off'} ${where}: ${t.title}.`);
+      if (JSON.stringify(o.action) !== JSON.stringify(t.action)) out.push(`Changed ${where}: ${t.title} now does “${taskSummary(t.action)}”.`);
+      if (o.on_failure !== t.on_failure) out.push(`Changed ${where}: ${t.title} ${t.on_failure === 'continue' ? 'now carries on if it fails' : 'now stops the reboot if it fails'}.`);
+    }
+    const shared = a.filter((t) => now.has(t.id)).map((t) => t.id);
+    const order = b.filter((t) => was.has(t.id)).map((t) => t.id);
+    if (shared.join() !== order.join()) out.push(`Reordered the tasks ${where}.`);
+  }
+  return out;
+}
+
+type PolicyTaskLike = Policy['before_reboot'][number];

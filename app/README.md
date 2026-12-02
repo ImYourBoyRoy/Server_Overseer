@@ -13,12 +13,21 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
   install or update the daemon (installs it where missing), install updates, restart, shut down. Restart and shut
   down need a typed confirmation, and each server follows its own before/after-restart tasks and busy rules.
 - **Runs:** every bulk action is a tracked run. Choose how many servers are worked on at once (1 to 8; a restart
-  defaults to one at a time) and after how many failures to stop starting new ones; servers already under way are
-  never interrupted. Each server's job is followed to the end; a restart counts as done only when the server
+  defaults to one at a time), how many servers to try first as a canary (carry on only if they all succeed), and
+  after how many failures to stop starting new ones; servers already under way are never interrupted. Anything a
+  run did not get through can be retried with one click. Each server's job is followed to the end; a restart counts as done only when the server
   answers again with a new boot time and its after-restart tasks have finished. A run stays on the page (even when
-  you open a server) until dismissed, and every run is kept under **Past runs** (newest 200). "Leave out" removes a
+  you open a server) until dismissed, and every run is kept under **Past runs** (newest 200). A desktop notification
+  says when a run ends (a switch under Past runs turns it off). "Leave out" removes a
   server from bulk actions without removing it; "Back up app settings" copies the settings files (not passwords).
   The bulk actions have only been tested against fakes and a mock host, not on real hosts.
+- **AI agents:** requests an AI agent files through `overseer mcp` wait here (with what the agent said it is for,
+  shown as untrusted text) until you approve or deny them; approving runs exactly the typed operation the agent
+  filed. Per server you choose, separately for updates and for restarts/reboots/shutdowns/services, whether requests
+  wait (the default) or run at once. A desktop notification announces a new request. "Connect an agent" writes the
+  hosts file and shows the command to add the server to an MCP client. The gateway has no tool that approves, edits a
+  policy or a mode, or runs a command, which stops an agent that only has those tools; an agent that can run commands
+  as you can do anything you can.
 - **Accounts:** save user names and sudo passwords. Passwords live only in the system keyring (Secret Service on
   Linux), never in a file, log or argument, and are never returned to the window. One account can serve every
   server or be assigned per server, for SSH user name and/or sudo. SSH sign-in itself stays key-based.

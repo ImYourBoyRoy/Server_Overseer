@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clampSettings, DEFAULTS, execute, newRun, runSummary } from './bulkrun.ts';
+import { clampSettings, DEFAULTS, execute, newRun, runSummary, unfinishedHosts } from './bulkrun.ts';
 import type { Control, Item, Run } from './bulkrun.ts';
 import { makeWork } from './bulkwork.ts';
 import type { Env } from './bulkwork.ts';
 import type { HostStatus, JobRecord, Reply } from './types.ts';
 
 const items = (n: number, bad: number[] = []): Item[] => Array.from({ length: n }, (_, i) => ({ host: `h${i}`, name: `h${i}`, ok: !bad.includes(i), reason: bad.includes(i) ? 'Not eligible.' : '' }));
-const settings = (maxParallel: number, stopAfter: number) => clampSettings({ maxParallel, stopAfter }, 'updates');
+const settings = (maxParallel: number, stopAfter: number, canary = 0) => clampSettings({ maxParallel, stopAfter, canary }, 'updates');
 const fresh = (list: Item[], s = settings(2, 0)): Run => newRun('updates', 'Install updates', list, s, 1_000_000, 'r1');
 
 test('settings are kept in range and default per kind', () => {
-  assert.deepEqual(clampSettings({}, 'reboot'), { maxParallel: 1, stopAfter: 1, backMinutes: 15 });
-  assert.deepEqual(clampSettings({ maxParallel: 99, stopAfter: -4, backMinutes: 0 }, 'updates'), { maxParallel: 8, stopAfter: 0, backMinutes: 1 });
+  assert.deepEqual(clampSettings({}, 'reboot'), { maxParallel: 1, stopAfter: 1, backMinutes: 15, canary: 0 });
+  assert.deepEqual(clampSettings({ maxParallel: 99, stopAfter: -4, backMinutes: 0 }, 'updates'), { maxParallel: 8, stopAfter: 0, backMinutes: 1, canary: 0 });
   assert.equal(DEFAULTS.reboot.maxParallel, 1, 'a rolling restart is one at a time unless chosen otherwise');
   assert.ok(DEFAULTS.updates.maxParallel > 1);
 });
@@ -116,6 +116,48 @@ test('progress is saved at the start, after every server and at the end, and a f
   assert.equal(calls, 4);
   assert.deepEqual([states[0], states[3]], ['running', 'done']);
   assert.equal(h.run.ended, 5);
+});
+
+test('a canary runs first and alone, and the rest follow only when it succeeded', async () => {
+  const list = items(5);
+  const order: string[] = [];
+  const h = execute(fresh(list, settings(4, 0, 2)), list, {
+    nowMs: () => 0,
+    work: async (i) => {
+      order.push(i.host);
+      await new Promise((r) => setTimeout(r, 3));
+      return 'ok';
+    },
+  });
+  await h.done;
+  assert.deepEqual(order.slice(0, 2).sort(), ['h0', 'h1']);
+  assert.equal(h.run.state, 'done');
+  assert.ok(h.run.steps.every((s) => s.state === 'ok'));
+});
+
+test('a failed canary ends the run before any other server is touched, even with the breaker off', async () => {
+  const list = items(4);
+  const seen: string[] = [];
+  const h = execute(fresh(list, settings(4, 0, 1)), list, {
+    nowMs: () => 0,
+    work: async (i) => {
+      seen.push(i.host);
+      throw new Error('canary down');
+    },
+  });
+  await h.done;
+  assert.deepEqual(seen, ['h0']);
+  assert.equal(h.run.state, 'breaker');
+  assert.deepEqual(h.run.steps.map((s) => s.state), ['failed', 'skipped', 'skipped', 'skipped']);
+  assert.match(h.run.note, /A canary server failed, so the other 3 were not started/);
+  assert.equal(h.run.steps[2].text, 'Not started: the canary failed.');
+});
+
+test('a canary as large as the run is just the run', async () => {
+  const list = items(2);
+  const h = execute(fresh(list, settings(2, 0, 3)), list, { nowMs: () => 0, work: async () => 'ok' });
+  await h.done;
+  assert.equal(h.run.state, 'done');
 });
 
 // ---- the work done for each kind -----------------------------------------------------------------------------
@@ -226,4 +268,20 @@ test('a daemon install never installs the update engine, and installs the policy
   const b = fake();
   await makeWork('daemon', b.env, settings(1, 0))(it({ fresh: false, installPolicy: true }), ctlFor());
   assert.match(b.s.calls[0], /"install_engine":false,"install_policy":false/);
+});
+
+test('retry covers what failed or was held back, and nothing that was simply not needed', async () => {
+  const list = items(5, [4]);
+  const h = execute(fresh(list, settings(1, 1)), list, {
+    nowMs: () => 0,
+    work: async (i, ctl) => {
+      if (i.host === 'h0') return 'ok';
+      if (i.host === 'h1') throw new Error('boom');
+      void ctl;
+      return 'ok';
+    },
+  });
+  await h.done;
+  assert.deepEqual(h.run.steps.map((s) => s.state), ['ok', 'failed', 'skipped', 'skipped', 'skipped']);
+  assert.deepEqual(unfinishedHosts(h.run), ['h1', 'h2', 'h3'], 'h4 was never eligible, so it is not retried');
 });

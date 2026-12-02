@@ -16,10 +16,10 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 - `crates/` and `deploy/`: the daemon (`overseer-proto`, `overseer-exec`, `overseerd`) and the `overseer` CLI, with a
   static musl bundle and installer. 98 workspace tests, against a fake engine and a recording stand-in for `ssh`.
 - `app/`: the Linux desktop app: Fleet overview, Accounts, per-host Overview, Updates, Services, Network, Running,
-  Rules, Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. 79 backend and 71 frontend tests; one platform.
+  Rules, Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. 85 backend and 76 frontend tests; 115 daemon-workspace tests; one platform.
 - `spike/`: build proof for Linux, Android, Windows CLI, macOS CLI (not product features).
 - **Not built:** the Rust update engine, signed device commands and pairing, the MCP server and approval modes,
-  rings and staged waves, update windows and schedules, desktop and phone notifications, other
+  named waves and rings, update windows and schedules, phone notifications, other
   platforms' apps, and any run of the bulk or power actions on real hosts.
 
 ## A. Managing servers (the core ask)
@@ -30,9 +30,9 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 | A2 | Run **individual updates** and **manual updates** (pick what to apply) | DESIGN 4 (`Apply{packages}`) | **built, not installed**: select packages or run everything from the app and CLI; limited to the plan, removes nothing |
 | A3 | Restart services / reboot machine, tracked, with the verdict | DESIGN 4, 8 | **built, not installed**: restart chosen or all restartable services; reboot needs the current verdict id, no blockers and the host name typed |
 | A4 | Thorough staged runs with **emergency stops** when things fail | DESIGN 8 | **partial, built not installed**: Hold and Interrupt (SIGINT then SIGTERM, never SIGKILL), one job at a time, activity log and audit log. "Stop after this stage", rings and the circuit breaker wait for the Rust engine and S4 |
-| A5 | Interact when a prompt blocks, only if the user or agent wants to | DESIGN 9 | **none** |
+| A5 | Interact when a prompt blocks, only if the user or agent wants to | DESIGN 9 | **none**, deliberately deferred: jobs run with no stdin today, so a prompt fails the step instead of blocking. Holding needs the executor to run steps under a pseudo-terminal, which changes how the engine behaves and has to be rehearsed on a real host first |
 | A6 | Graceful VM shutdown before a restart (`vm-shutdown`, never forced) | DESIGN 8 | **partial, templates not installed**: the Rules tab checks that the `stop-guests` and `guard-guests-off` hooks are installed and adds both tasks in order; templates in `deploy/hooks/`, order in `docs/HOST_SHUTDOWN.md`. The in-guest shutdown itself runs from the hook on the host, never from the app. Not yet rehearsed on a guest |
-| A7 | Configs associated with the machine, stored on every device; policy editor with diff | DESIGN 7 | **none** |
+| A7 | Configs associated with the machine, stored on every device; policy editor with diff | DESIGN 7 | **partial**: the Rules tab edits the host's policy (busy rules and before/after tasks) and shows a plain-language list of what will change before you save. Configs stored on every device are not built |
 
 ## What the window shows today, for every host (no daemon needed)
 
@@ -61,7 +61,7 @@ system facts, and a connection test per address. Verified against the four real 
 | C2 | Updates in **parallel** (rings, max parallel) | DESIGN 6 | **partial, built not run on real hosts**: a bounded pool (1 to 8 servers at a time, chosen per kind of run and remembered); each server's job is followed to the end. Rings and waves are not built |
 | C3 | **Disable** machines from updates without removing them | DESIGN 6 | **built**: "Leave out" on a server in the fleet list keeps it listed and monitored but out of bulk updates, restarts and shutdowns (saved in `bulk.json`) |
 | C4 | Maintenance windows; groups; compliance view; reports | DESIGN 6 | **partial**: a basic status summary only |
-| C5 | Staged waves with circuit breaker | DESIGN 8 | **partial**: a circuit breaker (stop starting new servers after N failures; servers under way are never interrupted) and Stop. Staged waves and rings are not built |
+| C5 | Staged waves with circuit breaker | DESIGN 8 | **partial**: a canary stage (run on 1 to 3 servers first, carry on only if all succeed), a circuit breaker, Stop, and "retry what did not finish" from any run. Named waves and rings are not built |
 
 ## D. Services, ports and code
 
@@ -76,8 +76,8 @@ system facts, and a connection test per address. Verified against the four real 
 
 | # | Ask | Design | Status |
 |---|---|---|---|
-| E1 | **MCP** so AI agents act for the user without the sudo password | DESIGN 3, 5 | **none** |
-| E2 | Per-host **approval mode** for agent apply and restart: `ask` or `auto` | DESIGN 5 | **none** |
+| E1 | **MCP** so AI agents act for the user without the sudo password | DESIGN 3, 5 | **built, not yet tried with a real agent or host**: `overseer mcp` (stdio) with read tools and `request_*` tools; reaches hosts over SSH with the app's keys; no tool takes a command string, approves, edits a policy or mode, or holds or interrupts; every result is labelled untrusted data. Runs on the user's computer (no listener, no new account on any server) |
+| E2 | Per-host **approval mode** for agent apply and restart: `ask` or `auto` | DESIGN 5 | **built**: per host and per class (updates; restarts, reboots, shutdowns, services), default `ask`; requests wait in the app's AI agents panel (or `overseer approvals`) and only a person can approve, and the approver runs it; 30 minute expiry; a desktop notification when one arrives. Enforced by the gateway on the user's computer: it stops an agent that only has the MCP tools, not one with a shell as the same user. `auto` has no maintenance window yet |
 | E3 | Approval **notifications** to the phone (push); deferred until the project can build | DESIGN 11 | deferred by owner |
 
 ## F. Platforms and tooling
@@ -109,9 +109,9 @@ system facts, and a connection test per address. Verified against the four real 
 | H1 | Automatic checks on every push: Rust tests, format and lint, frontend check and tests, Python tests, and the generic privacy scan | **built**: `.github/workflows/ci.yml` (not yet run on GitHub: there is no remote) |
 | H2 | A scan that keeps the owner's names, hosts and addresses out of tracked files | **built**: `scripts/check-private.sh` reads the owner's git-ignored terms and the app's saved hosts and accounts; CI runs its generic half |
 | H3 | Run the bulk and power flows on a disposable guest before any real fleet | **none**: needs the owner's authorisation on the build host. The runner and its waiting logic are tested against scripted fakes and driven end to end against a mock host in a browser only |
-| H4 | Signed daemon bundles and a daemon that updates itself, so a saved sudo password becomes optional | **none**; checksums only today |
+| H4 | Signed daemon bundles and a daemon that updates itself, so a saved sudo password becomes optional | **partial**: `deploy/build-bundle.sh` signs `SHA256SUMS` (OpenSSH signature, namespace `overseer-bundle`) with a release key kept in the owner's config folder; the app checks the bundle's files against it and, once the matching public key is pinned (`release_signers`), refuses any bundle that is unsigned or does not verify. Hosts check checksums only (a key sent with the bundle would prove nothing). A self-updating daemon is not built |
 | H5 | A circuit breaker and a "wait until the host is back" check in bulk restart and shut down | **built**: a restart is done only when the host answers again with a new boot time and its after-restart tasks have finished (timeout 15 min, adjustable); a shutdown only when it stops answering |
-| H6 | Central run history, failure notifications, backup or export of the app's settings | **partial**: every bulk run is recorded as it progresses (newest 200, `history.json`, a run left open by a closed app shows as interrupted) and listed under Past runs; "Back up app settings" copies the settings files (not passwords) to `backups/`. Desktop and phone notifications are not built; failures show on the page and the run stays until dismissed |
+| H6 | Central run history, failure notifications, backup or export of the app's settings | **partial**: every bulk run is recorded as it progresses (newest 200, `history.json`; a run left open by a closed app shows as interrupted) under Past runs; a desktop notification (a switch under Past runs) when a run ends unless you are looking at the window and it went well; "Back up app settings" copies the settings files (not passwords). Notifications are not yet seen on a real desktop; phone push and a central history across devices are not built |
 | H7 | Cargo and pnpm dependency audit (`cargo audit`, `cargo deny`) and a dependency-update routine | **built, CI not yet run**: `deny.toml` (advisories, licenses, sources) checked locally on both trees, plus `pnpm audit --prod` in the `dependencies` CI job. Four unmaintained notices are known and not fixable |
 | H8 | Stop a host's guests cleanly (native, in-guest) before a restart, with a guard that refuses while any guest runs | **templates written, not installed**: `deploy/hooks/` and `docs/HOST_SHUTDOWN.md`; needs the owner to install them on the host and rehearse on a disposable guest |
 

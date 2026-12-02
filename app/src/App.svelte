@@ -3,6 +3,7 @@
   import { bundleInfo, insideApp, listHosts, probeHost } from './lib/api.ts';
   import { ago, levelOf, summarize } from './lib/derive.ts';
   import type { Level, TabId } from './lib/derive.ts';
+  import { agents } from './lib/agents.svelte.ts';
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import FleetDashboard from './lib/FleetDashboard.svelte';
@@ -17,6 +18,7 @@
   /** What the main pane shows: the whole fleet, the account store, or one server. */
   let mode = $state<'fleet' | 'accounts' | 'host'>('fleet');
   let bundleVersion = $state<string | null>(null);
+  let bundleSignature = $state<string | null>(null);
   /** Bumped when accounts change, so pages that show them reload. */
   let accountsVersion = $state(0);
   let fatal = $state<string | null>(null);
@@ -116,6 +118,7 @@
   }
 
   onMount(() => {
+    agents.start();
     const timer = setInterval(() => {
       now = Date.now();
       refreshDue();
@@ -128,7 +131,10 @@
       try {
         fleet = await listHosts();
         selected = fleet.hosts[0]?.id ?? null;
-        bundleInfo().then((b) => (bundleVersion = b.version)).catch(() => {});
+        bundleInfo().then((b) => {
+          bundleVersion = b.version;
+          bundleSignature = b.signature;
+        }).catch(() => {});
         await refreshAll();
       } catch (e) {
         fatal = String(e);
@@ -150,6 +156,7 @@
         {#if summary.restart}<button class="s restart" aria-pressed={filter === 'restart'} onclick={() => toggle('restart')}><b>{summary.restart}</b> need a restart</button>{/if}
         {#if summary.updates}<button class="s updates" aria-pressed={filter === 'updates'} onclick={() => toggle('updates')}><b>{summary.updates}</b> with updates</button>{/if}
         {#if summary.ok}<button class="s ok" aria-pressed={filter === 'ok'} onclick={() => toggle('ok')}><b>{summary.ok}</b> up to date</button>{/if}
+        {#if agents.pending.length}<button class="s restart" onclick={() => (mode = 'fleet')}><b>{agents.pending.length}</b> agent request{agents.pending.length === 1 ? '' : 's'} waiting</button>{/if}
         {#if summary.pending}<span class="s pending"><b>{summary.pending}</b> checking</span>{/if}
         {#if filter}<button class="clear" onclick={() => (filter = null)}>Show all</button>{/if}
       {/if}
@@ -188,7 +195,7 @@
       </nav>
       <main class="pane">
         {#if mode === 'fleet'}
-          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} refreshing={refreshingAll} />
+          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
           <AccountsPage {hosts} onchanged={accountsChanged} />
         {:else if current}

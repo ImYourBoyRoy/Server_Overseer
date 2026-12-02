@@ -25,6 +25,8 @@ export interface RunSettings {
   stopAfter: number;
   /** How long a restarted server may take to answer again, in minutes. */
   backMinutes: number;
+  /** Run on this many servers first and carry on only if every one of them succeeds (0 = no canary). */
+  canary: number;
 }
 
 export interface Run {
@@ -77,11 +79,11 @@ export interface Deps {
   save?(run: Run): void;
 }
 
-export const DEFAULTS: Record<BulkKind, { maxParallel: number; stopAfter: number }> = {
-  daemon: { maxParallel: 2, stopAfter: 2 },
-  updates: { maxParallel: 4, stopAfter: 3 },
-  reboot: { maxParallel: 1, stopAfter: 1 },
-  shutdown: { maxParallel: 1, stopAfter: 1 },
+export const DEFAULTS: Record<BulkKind, { maxParallel: number; stopAfter: number; canary: number }> = {
+  daemon: { maxParallel: 2, stopAfter: 2, canary: 0 },
+  updates: { maxParallel: 4, stopAfter: 3, canary: 0 },
+  reboot: { maxParallel: 1, stopAfter: 1, canary: 0 },
+  shutdown: { maxParallel: 1, stopAfter: 1, canary: 0 },
 };
 
 export const BACK_MINUTES = 15;
@@ -89,7 +91,7 @@ export const BACK_MINUTES = 15;
 export function clampSettings(s: Partial<RunSettings>, kind: BulkKind): RunSettings {
   const d = DEFAULTS[kind];
   const n = (v: unknown, lo: number, hi: number, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback);
-  return { maxParallel: n(s.maxParallel, 1, 8, d.maxParallel), stopAfter: n(s.stopAfter, 0, 50, d.stopAfter), backMinutes: n(s.backMinutes, 1, 120, BACK_MINUTES) };
+  return { maxParallel: n(s.maxParallel, 1, 8, d.maxParallel), stopAfter: n(s.stopAfter, 0, 50, d.stopAfter), backMinutes: n(s.backMinutes, 1, 120, BACK_MINUTES), canary: n(s.canary, 0, 3, d.canary) };
 }
 
 export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : typeof e === 'string' ? e : (e as { message?: string })?.message ?? String(e));
@@ -115,7 +117,8 @@ export interface Handle {
   done: Promise<void>;
 }
 
-/** Run `items` with at most `run.settings.maxParallel` at a time. `run` is mutated as it goes (pass a reactive object). */
+/** Run `items` with at most `run.settings.maxParallel` at a time. `run` is mutated as it goes (pass a reactive object).
+ * With a canary, the first servers run alone and the rest start only if every one of them succeeded. */
 export function execute(run: Run, items: Item[], deps: Deps): Handle {
   let stopRequested = false;
   let failures = 0;
@@ -127,54 +130,76 @@ export function execute(run: Run, items: Item[], deps: Deps): Handle {
       /* history is a convenience; a failed save never fails the run */
     }
   };
-  const queue = items.map((item, i) => ({ item, i })).filter((x) => x.item.ok);
-  const workers = Math.max(1, Math.min(run.settings.maxParallel, queue.length || 1));
+  const all = items.map((item, i) => ({ item, i })).filter((x) => x.item.ok);
   const holdText = () => (tripped ? `Not started: the run stopped after ${failures} failure${failures === 1 ? '' : 's'}.` : 'Not started: the run was stopped.');
 
-  async function worker() {
-    for (;;) {
-      const next = queue.shift();
-      if (!next) return;
-      const step = run.steps[next.i];
-      if (stopRequested || tripped) {
-        step.state = 'skipped';
-        step.text = holdText();
-        continue;
-      }
-      step.state = 'starting';
-      step.text = 'Starting…';
-      step.startedAt = deps.nowMs();
-      const ctl: Control = {
-        step,
-        set(state, text) {
-          step.state = state;
-          step.text = text;
-        },
-        stopping: () => stopRequested,
-      };
-      try {
-        const out = await deps.work(next.item, ctl);
-        if (out === 'skipped') {
+  /** Work through `list` with `parallel` workers. Returns when every entry has been tried or held. */
+  async function pool(list: typeof all, parallel: number, stopAfter: number) {
+    const queue = list.slice();
+    async function worker() {
+      for (;;) {
+        const next = queue.shift();
+        if (!next) return;
+        const step = run.steps[next.i];
+        if (stopRequested || tripped) {
           step.state = 'skipped';
-        } else {
-          step.state = 'ok';
+          step.text = holdText();
+          continue;
         }
-      } catch (e) {
-        step.state = 'failed';
-        step.text = messageOf(e);
-        failures += 1;
-        if (run.settings.stopAfter > 0 && failures >= run.settings.stopAfter && !tripped) {
-          tripped = true;
-          run.note = `Stopped starting new servers after ${failures} failure${failures === 1 ? '' : 's'}. Servers already under way were left to finish.`;
+        step.state = 'starting';
+        step.text = 'Starting…';
+        step.startedAt = deps.nowMs();
+        const ctl: Control = {
+          step,
+          set(state, text) {
+            step.state = state;
+            step.text = text;
+          },
+          stopping: () => stopRequested,
+        };
+        try {
+          const out = await deps.work(next.item, ctl);
+          step.state = out === 'skipped' ? 'skipped' : 'ok';
+        } catch (e) {
+          step.state = 'failed';
+          step.text = messageOf(e);
+          failures += 1;
+          if (stopAfter > 0 && failures >= stopAfter && !tripped) {
+            tripped = true;
+            run.note = `Stopped starting new servers after ${failures} failure${failures === 1 ? '' : 's'}. Servers already under way were left to finish.`;
+          }
         }
+        step.endedAt = deps.nowMs();
+        save();
       }
-      step.endedAt = deps.nowMs();
-      save();
     }
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, list.length || 1)) }, () => worker()));
+  }
+
+  async function runAll() {
+    const canary = run.settings.canary;
+    if (canary > 0 && all.length > canary) {
+      const first = all.slice(0, canary);
+      const rest = all.slice(canary);
+      // Any failure among the canaries ends the run, whatever the breaker says.
+      await pool(first, canary, 1);
+      if (first.some((x) => run.steps[x.i].state === 'failed')) {
+        tripped = true;
+        run.note = `A canary server failed, so the other ${rest.length} ${rest.length === 1 ? 'was' : 'were'} not started.`;
+        for (const x of rest) {
+          run.steps[x.i].state = 'skipped';
+          run.steps[x.i].text = 'Not started: the canary failed.';
+        }
+        return;
+      }
+      await pool(rest, run.settings.maxParallel, run.settings.stopAfter);
+      return;
+    }
+    await pool(all, run.settings.maxParallel, run.settings.stopAfter);
   }
 
   save();
-  const done = Promise.all(Array.from({ length: workers }, () => worker())).then(() => {
+  const done = runAll().then(() => {
     run.state = tripped ? 'breaker' : stopRequested ? 'stopped' : 'done';
     if (stopRequested && !tripped) run.note = 'Stopped by you. Servers already under way were left to finish.';
     run.ended = Math.round(deps.nowMs() / 1000);
@@ -200,4 +225,10 @@ export function runSummary(run: Run): string {
   if (c('skipped')) parts.push(`${c('skipped')} skipped`);
   if (c('unknown')) parts.push(`${c('unknown')} unknown`);
   return parts.join(' · ') || 'nothing to do';
+}
+
+/** The servers a finished run did not get through: failed or unknown, or held back by the breaker, the canary or Stop.
+ * Servers skipped because they were not eligible, or no longer needed the action, are not retried. */
+export function unfinishedHosts(run: Run): string[] {
+  return run.steps.filter((s) => s.state === 'failed' || s.state === 'unknown' || (s.state === 'skipped' && s.text.startsWith('Not started'))).map((s) => s.host);
 }

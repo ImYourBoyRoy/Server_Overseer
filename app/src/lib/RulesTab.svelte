@@ -2,7 +2,7 @@
   import { rulesReset, rulesSave } from './api.ts';
   import BusyRulesForm from './BusyRulesForm.svelte';
   import type { HostDaemon } from './daemon.svelte.ts';
-  import { DEFAULT_RULES, GUEST_HOOKS, TASK_KINDS, guestHookState, newAction, slugify, uniqueTaskId } from './derive.ts';
+  import { DEFAULT_RULES, GUEST_HOOKS, TASK_KINDS, guestHookState, newAction, policyChanges, slugify, uniqueTaskId } from './derive.ts';
   import type { TaskKindId } from './derive.ts';
   import TaskRow from './TaskRow.svelte';
   import type { BusyRules, Host, HostStatus, Policy, PolicyTask } from './types.ts';
@@ -129,6 +129,7 @@
 
   const addr = $derived(host.addresses.find((a) => a.enabled)?.addr ?? host.addresses[0]?.addr ?? 'HOST');
 
+  const changes = $derived(managed && draft && view.policy ? policyChanges(view.policy.policy, draft) : []);
   const guest = $derived(guestHookState(view.policy?.hooks ?? [], draft));
   /** Put the guest-stop hook, then the guard, at the end of the before-reboot list (the ones already there stay). */
   function addGuestHooks() {
@@ -288,13 +289,19 @@ ssh {host.user}@{addr} overseer task add --when before --kind shutdown-vms \
   </div>
 
   <div class="savebar" class:on={dirty || error || notice}>
+    {#if dirty && changes.length && !error}
+      <details class="review">
+        <summary>Review what will change ({changes.length})</summary>
+        <ul>{#each changes as c (c)}<li>{c}</li>{/each}</ul>
+      </details>
+    {/if}
     {#if error}
       <p class="err" role="alert">{error}</p>
       {#if stale}<button class="secondary" onclick={reload}>Reload (discards my edits)</button>{/if}
     {:else if notice && !dirty}
       <p class="ok" role="status">{notice}</p>
     {:else if dirty}
-      <p class="unsaved" role="status">Unsaved changes{managed && taskCount ? ` · ${taskCount} task${taskCount === 1 ? '' : 's'}` : ''}</p>
+      <p class="unsaved" role="status">Unsaved changes{changes.length ? ` · ${changes.length} to review` : managed && taskCount ? ` · ${taskCount} task${taskCount === 1 ? '' : 's'}` : ''}</p>
       <span class="spacer"></span>
       <button class="secondary" onclick={discard} disabled={saving}>Discard</button>
       <button onclick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
@@ -540,6 +547,7 @@ ssh {host.user}@{addr} overseer task add --when before --kind shutdown-vms \
     position: sticky;
     bottom: 0;
     display: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.6rem;
     padding: 0.6rem 0.9rem;
@@ -547,6 +555,20 @@ ssh {host.user}@{addr} overseer task add --when before --kind shutdown-vms \
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
+  }
+  .review {
+    flex-basis: 100%;
+    font-size: 0.88rem;
+  }
+  .review summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .review ul {
+    margin: 0.4rem 0 0.2rem;
+    padding-left: 1.2rem;
+    max-height: 9rem;
+    overflow-y: auto;
   }
   .savebar.on {
     display: flex;

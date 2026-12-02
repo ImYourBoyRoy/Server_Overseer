@@ -8,8 +8,9 @@ fleet overview, accounts (sudo passwords in the system keyring), updates, servic
 before/after-restart tasks, a device manager (add a server, push the daemon, uninstall) and tracked bulk actions (update,
 install the daemon, restart, shut down) with a parallel limit, a circuit breaker, wait-for-restart and run history. **The risky operations (bulk runs, restart, shutdown) have only been
 exercised against fakes, never on a real fleet, and the daemon is installed on one host.** Not built: the Rust
-update engine (the daemon drives the Python reference), signed device commands, the MCP server and approval
-modes, staged waves and rings, schedules, notifications, and apps for other platforms. See
+update engine (the daemon drives the Python reference), signed device commands, held prompts, staged waves and rings,
+schedules, phone notifications, and apps for other platforms. An MCP gateway for AI agents (`overseer mcp`, with per-host
+ask/auto approvals) is built but has not been tried with a real agent or host. See
 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the line-by-line status. Names are working names.
 
 ## The plan in one paragraph

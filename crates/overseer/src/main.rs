@@ -43,8 +43,50 @@ impl From<Act> for ServiceAction {
     }
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ApprovalClass {
+    Apply,
+    Restart,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ApprovalMode {
+    Ask,
+    Auto,
+}
+
+#[derive(Subcommand)]
+enum ApprovalCmd {
+    /// What is waiting, and the recent past.
+    List,
+    /// Approve one waiting request and run it now (through the SSH hosts file, as the MCP server would).
+    Approve { id: String },
+    /// Refuse one waiting request.
+    Deny { id: String },
+    /// Say whether a class of agent request waits for a person (ask, the default) or runs at once (auto), for a host.
+    Mode { host: String, class: ApprovalClass, mode: ApprovalMode },
+}
+
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run the MCP server on stdio, for an AI agent. Reads are free; changes wait for approval (see `overseer approvals`).
+    Mcp {
+        /// The hosts the gateway may reach (written by the app's Agents panel).
+        #[arg(long, env = "OVERSEER_MCP_HOSTS")]
+        hosts: Option<PathBuf>,
+        /// The approvals file shared with the app.
+        #[arg(long, env = "OVERSEER_APPROVALS")]
+        approvals: Option<PathBuf>,
+    },
+    /// Approvals for what agents ask for. Run on the computer that runs `overseer mcp`.
+    Approvals {
+        #[arg(long, env = "OVERSEER_MCP_HOSTS")]
+        hosts: Option<PathBuf>,
+        #[arg(long, env = "OVERSEER_APPROVALS")]
+        approvals: Option<PathBuf>,
+        #[command(subcommand)]
+        cmd: ApprovalCmd,
+    },
     /// Daemon, engine and queue state.
     Status,
     /// Read-only simulation of an update run.
@@ -238,7 +280,79 @@ async fn follow(c: &mut SocketClient, id: &JobId, json: bool) -> Result<ExitCode
     Ok(ExitCode::from(exit_code(state) as u8))
 }
 
+async fn run_approvals(
+    hosts: Option<PathBuf>,
+    approvals: Option<PathBuf>,
+    cmd: ApprovalCmd,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use overseer_proto::approvals as ap;
+    let store = ap::Store::new(approvals.unwrap_or_else(ap::default_path));
+    let now = overseer::mcp::unix_now();
+    match cmd {
+        ApprovalCmd::List => {
+            let book = store.load(now)?;
+            if book.requests.is_empty() {
+                println!("no requests");
+            }
+            for r in book.requests.iter().rev().take(30) {
+                println!(
+                    "{}  {:<9} {:<12} {}  {}",
+                    r.id,
+                    format!("{:?}", r.state).to_lowercase(),
+                    r.host,
+                    r.summary,
+                    if r.reason.is_empty() { String::new() } else { format!("(agent says: {:?})", r.reason) }
+                );
+            }
+            for (h, m) in &book.modes {
+                println!("mode {h}: apply {:?}, restart {:?}", m.apply, m.restart);
+            }
+        }
+        ApprovalCmd::Deny { id } => {
+            let r = store.decide(&id, false, "cli", now)?;
+            println!("denied {} ({})", r.id, r.summary);
+        }
+        ApprovalCmd::Approve { id } => {
+            let hosts = hosts.unwrap_or_else(|| ap::config_dir().join("mcp.json"));
+            let transport = overseer::mcp::SshTransport::from_file(&hosts)?;
+            let r = store.decide(&id, true, "cli", now)?;
+            println!("approved {} ({}): running on {}", r.id, r.summary, r.host);
+            match overseer::mcp::execute(&store, &transport, &r).await {
+                Ok(Some(job)) => println!("started job {job}"),
+                Ok(None) => println!("done"),
+                Err(e) => {
+                    eprintln!("the host did not accept it: {e}");
+                    return Ok(ExitCode::from(1));
+                }
+            }
+        }
+        ApprovalCmd::Mode { host, class, mode } => {
+            let c = match class {
+                ApprovalClass::Apply => ap::Class::Apply,
+                ApprovalClass::Restart => ap::Class::Restart,
+            };
+            let m = match mode {
+                ApprovalMode::Ask => ap::Mode::Ask,
+                ApprovalMode::Auto => ap::Mode::Auto,
+            };
+            store.set_mode(&host, c, m)?;
+            println!("{host}: {c:?} requests are now {m:?}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if let Cmd::Mcp { hosts, approvals } = &cli.cmd {
+        use overseer_proto::approvals as ap;
+        let transport = overseer::mcp::SshTransport::from_file(&hosts.clone().unwrap_or_else(|| ap::config_dir().join("mcp.json")))?;
+        let server = overseer::mcp::Server::new(ap::Store::new(approvals.clone().unwrap_or_else(ap::default_path)), transport);
+        overseer::mcp::serve_stdio(&server).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Approvals { hosts, approvals, cmd } = cli.cmd {
+        return run_approvals(hosts, approvals, cmd).await;
+    }
     if matches!(cli.cmd, Cmd::Bridge) {
         let mut stream =
             tokio::net::UnixStream::connect(&cli.socket).await.map_err(|e| format!("cannot connect to {}: {e}", cli.socket.display()))?;
@@ -249,7 +363,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut c = connect(&cli.socket).await.map_err(|e| format!("cannot connect to {}: {e}", cli.socket.display()))?;
     let json = cli.json;
     match cli.cmd {
-        Cmd::Bridge => unreachable!(),
+        Cmd::Bridge | Cmd::Mcp { .. } | Cmd::Approvals { .. } => unreachable!(),
         Cmd::Status => {
             show(
                 json,

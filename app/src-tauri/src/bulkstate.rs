@@ -111,6 +111,9 @@ pub struct Limits {
     pub max_parallel: u32,
     /// Stop starting new servers after this many failures (0 = never stop).
     pub stop_after: u32,
+    /// Run on this many servers first and carry on only if all succeed (0 = off, at most 3).
+    #[serde(default)]
+    pub canary: u32,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
@@ -138,6 +141,7 @@ pub fn prefs_load() -> Result<Prefs, String> {
                 matches!(k.as_str(), "daemon" | "updates" | "reboot" | "shutdown")
                     && (1..=8).contains(&l.max_parallel)
                     && l.stop_after <= 50
+                    && l.canary <= 3
             });
             Ok(p)
         }
@@ -169,8 +173,8 @@ pub fn set_limits(kind: &str, limits: Limits) -> Result<Prefs, String> {
     if !matches!(kind, "daemon" | "updates" | "reboot" | "shutdown") {
         return Err("unknown kind of run".into());
     }
-    if !(1..=8).contains(&limits.max_parallel) || limits.stop_after > 50 {
-        return Err("parallel must be 1 to 8 and the stop count at most 50".into());
+    if !(1..=8).contains(&limits.max_parallel) || limits.stop_after > 50 || limits.canary > 3 {
+        return Err("parallel must be 1 to 8, the stop count at most 50 and the canary at most 3".into());
     }
     let mut p = prefs_load()?;
     p.limits.insert(kind.to_string(), limits);
@@ -278,11 +282,12 @@ mod tests {
             set_excluded("spare", true).unwrap();
             assert_eq!(prefs_load().unwrap().excluded, ["builder", "spare"]);
             assert_eq!(set_excluded("builder", false).unwrap().excluded, ["spare"]);
-            set_limits("updates", Limits { max_parallel: 3, stop_after: 2 }).unwrap();
-            assert_eq!(prefs_load().unwrap().limits["updates"], Limits { max_parallel: 3, stop_after: 2 });
-            assert!(set_limits("updates", Limits { max_parallel: 0, stop_after: 1 }).is_err());
-            assert!(set_limits("updates", Limits { max_parallel: 9, stop_after: 1 }).is_err());
-            assert!(set_limits("rm", Limits { max_parallel: 1, stop_after: 1 }).is_err());
+            set_limits("updates", Limits { max_parallel: 3, stop_after: 2, canary: 1 }).unwrap();
+            assert_eq!(prefs_load().unwrap().limits["updates"], Limits { max_parallel: 3, stop_after: 2, canary: 1 });
+            assert!(set_limits("updates", Limits { max_parallel: 0, stop_after: 1, canary: 0 }).is_err());
+            assert!(set_limits("updates", Limits { max_parallel: 9, stop_after: 1, canary: 0 }).is_err());
+            assert!(set_limits("updates", Limits { max_parallel: 2, stop_after: 1, canary: 4 }).is_err());
+            assert!(set_limits("rm", Limits { max_parallel: 1, stop_after: 1, canary: 0 }).is_err());
             assert_eq!(std::fs::metadata(dir.join("bulk.json")).unwrap().permissions().mode() & 0o777, 0o600);
             std::fs::write(dir.join("bulk.json"), r#"{"excluded":["a","a"],"limits":{"reboot":{"max_parallel":99,"stop_after":1},"updates":{"max_parallel":2,"stop_after":0}}}"#).unwrap();
             let p = prefs_load().unwrap();

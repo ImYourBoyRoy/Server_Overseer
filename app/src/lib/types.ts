@@ -478,6 +478,8 @@ export interface Discovery {
 export interface BundleInfo {
   version: string;
   path: string;
+  /** `valid`, `unsigned`, `signed, but no trusted key is pinned`, or `refused: why`. */
+  signature: string;
 }
 
 export interface InstallOptions {
@@ -526,5 +528,39 @@ export interface AccountInput {
 
 export interface BulkPrefs {
   excluded: string[];
-  limits: Record<string, { max_parallel: number; stop_after: number }>;
+  limits: Record<string, { max_parallel: number; stop_after: number; canary: number }>;
+}
+
+// ---- AI agents: requests filed through the MCP server, and who may run what ------------------------------
+
+export type ApprovalMode = 'ask' | 'auto';
+export type RequestState = 'pending' | 'approved' | 'executed' | 'denied' | 'expired' | 'failed';
+
+export interface AgentRequest {
+  id: string;
+  host: string;
+  class: 'apply' | 'restart';
+  op: unknown;
+  /** The typed operation in one validated line. */
+  summary: string;
+  /** What the agent said it is for. Untrusted text. */
+  reason: string;
+  requested_at: number;
+  expires_at: number;
+  state: RequestState;
+  decided_at: number | null;
+  decided_by: string | null;
+  job_id: string | null;
+  result: string;
+}
+
+export interface ApprovalBook {
+  modes: Record<string, { apply: ApprovalMode; restart: ApprovalMode }>;
+  requests: AgentRequest[];
+}
+
+export interface McpInfo {
+  hosts_file: string;
+  hosts: number;
+  command: string;
 }

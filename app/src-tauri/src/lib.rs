@@ -11,6 +11,7 @@ mod inventory;
 mod probe;
 mod registry;
 mod rules;
+mod signing;
 mod ssh;
 mod unit;
 mod web;
@@ -18,6 +19,7 @@ mod web;
 use daemon::{CallFailure, Daemons};
 use installer::{BundleInfo, InstallOptions, Secret};
 use inventory::Fleet;
+use overseer_proto::approvals::{self as approvals, Book, Class, Mode, Request};
 use overseer_proto::{Operation, Protection, Reply};
 use probe::HostStatus;
 use serde::Serialize;
@@ -62,6 +64,105 @@ fn bulk_set_limits(kind: String, limits: bulkstate::Limits) -> Result<bulkstate:
 #[tauri::command]
 fn settings_backup() -> Result<String, String> {
     bulkstate::backup()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn approvals_store() -> approvals::Store {
+    approvals::Store::new(approvals::default_path())
+}
+
+/// What AI agents have asked for, the per-host modes, and the recent past. Requests that ran out of time are marked.
+#[tauri::command]
+fn approvals_get() -> Result<Book, String> {
+    approvals_store().load(now_secs())
+}
+
+/// Approve (and run now) or deny a waiting agent request. Only this button, or `overseer approvals`, can approve:
+/// the MCP server has no way to. The approved operation is the exact typed one the agent filed.
+#[tauri::command]
+async fn approval_decide(state: tauri::State<'_, Daemons>, id: String, approve: bool) -> Result<Request, String> {
+    let store = approvals_store();
+    let req = store.decide(&id, approve, "app", now_secs())?;
+    if !approve {
+        return Ok(req);
+    }
+    if !inventory::load().hosts.iter().any(|h| h.id == req.host && !h.local) {
+        store.record_result(&req.id, Err("that server is no longer in the list".into()))?;
+        return store.get(&req.id, now_secs())?.ok_or_else(|| "the request disappeared".into());
+    }
+    let outcome = match state.call(&req.host, req.op.clone()).await {
+        Ok(reply) => Ok(serde_json::to_value(&reply).ok().and_then(|v| v.get("job_id").and_then(|j| j.as_str().map(str::to_string)))),
+        Err(f) => Err(match f {
+            CallFailure::Remote { message, .. } | CallFailure::Protocol { message } => message,
+            CallFailure::NotInstalled { message }
+            | CallFailure::NotInGroup { message }
+            | CallFailure::DaemonStopped { message }
+            | CallFailure::Unreachable { message } => message,
+        }),
+    };
+    store.record_result(&req.id, outcome)?;
+    store.get(&req.id, now_secs())?.ok_or_else(|| "the request disappeared".into())
+}
+
+/// Whether a class of agent request waits for a person (`ask`) or runs at once (`auto`) on a host.
+#[tauri::command]
+fn approval_set_mode(host: String, class: String, mode: String) -> Result<Book, String> {
+    let class = match class.as_str() {
+        "apply" => Class::Apply,
+        "restart" => Class::Restart,
+        _ => return Err("unknown class".into()),
+    };
+    let mode = match mode.as_str() {
+        "ask" => Mode::Ask,
+        "auto" => Mode::Auto,
+        _ => return Err("unknown mode".into()),
+    };
+    if !inventory::load().hosts.iter().any(|h| h.id == host && !h.local) {
+        return Err("unknown server".into());
+    }
+    let store = approvals_store();
+    store.set_mode(&host, class, mode)?;
+    store.load(now_secs())
+}
+
+#[derive(Serialize)]
+struct McpInfo {
+    /// The hosts file the MCP server reads (paths and addresses only; no secrets).
+    hosts_file: String,
+    hosts: usize,
+    /// The `overseer` program to run, as an absolute path when the bundle is built.
+    command: String,
+}
+
+/// Write the hosts file `overseer mcp` reads, from the servers this app already knows: id, first enabled address,
+/// SSH user, port and the path of the private key. The key itself is never read.
+#[tauri::command]
+fn mcp_write_hosts() -> Result<McpInfo, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let hosts: Vec<serde_json::Value> = inventory::load()
+        .hosts
+        .into_iter()
+        .filter(|h| !h.local)
+        .filter_map(|h| {
+            let addr = h.addresses.iter().find(|a| a.enabled)?.addr.clone();
+            let key = h.keys.first()?.display().to_string();
+            Some(serde_json::json!({ "id": h.id, "addr": addr, "port": h.port, "user": h.user, "key": key }))
+        })
+        .collect();
+    let dir = registry::config_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let path = dir.join("mcp.json");
+    let tmp = dir.join("mcp.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts })).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    let command = installer::locate_bundle().map(|b| b.join("overseer").display().to_string()).unwrap_or_else(|_| "overseer".into());
+    Ok(McpInfo { hosts_file: path.display().to_string(), hosts: hosts.len(), command })
 }
 
 /// The host list from Server_Manager's inventory, plus this device.
@@ -192,9 +293,11 @@ async fn install_daemon(
 ) -> Result<(), String> {
     let secret = Arc::new(Secret::new(sudo_password));
     let host = remote_host(&id)?;
-    let bundle = installer::locate_bundle()?;
+    let (bundle, note) = installer::locate_verified_bundle().await?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
-    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink_for(app, id.clone())).await;
+    let sink = sink_for(app, id.clone());
+    sink(note);
+    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink).await;
     state.forget(&id).await;
     result
 }
@@ -272,9 +375,11 @@ async fn install_daemon_saved(app: AppHandle, state: tauri::State<'_, Daemons>, 
         })
         .await?,
     );
-    let bundle = installer::locate_bundle()?;
+    let (bundle, note) = installer::locate_verified_bundle().await?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
-    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink_for(app, id.clone())).await;
+    let sink = sink_for(app, id.clone());
+    sink(note);
+    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink).await;
     state.forget(&id).await;
     result
 }
@@ -362,9 +467,14 @@ async fn unit_cat(id: String, unit: String) -> Result<String, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Daemons::default())
         .invoke_handler(tauri::generate_handler![
             list_hosts,
+            approvals_get,
+            approval_decide,
+            approval_set_mode,
+            mcp_write_hosts,
             history_load,
             history_save,
             history_clear,

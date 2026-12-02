@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import type { BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, SshKey } from './types.ts';
+import type { AgentRequest, ApprovalBook, ApprovalMode, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, SshKey } from './types.ts';
 
 export function insideApp(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -95,5 +95,12 @@ export const historySave = (run: unknown) => invoke<void>('history_save', { run 
 export const historyClear = () => invoke<void>('history_clear');
 export const bulkPrefs = () => invoke<BulkPrefs>('bulk_prefs');
 export const bulkSetExcluded = (id: string, excluded: boolean) => invoke<BulkPrefs>('bulk_set_excluded', { id, excluded });
-export const bulkSetLimits = (kind: string, limits: { max_parallel: number; stop_after: number }) => invoke<BulkPrefs>('bulk_set_limits', { kind, limits });
+export const bulkSetLimits = (kind: string, limits: { max_parallel: number; stop_after: number; canary: number }) => invoke<BulkPrefs>('bulk_set_limits', { kind, limits });
 export const settingsBackup = () => invoke<string>('settings_backup');
+
+// ---- agents ----------------------------------------------------------------------------------------------
+
+export const approvalsGet = () => invoke<ApprovalBook>('approvals_get');
+export const approvalDecide = (id: string, approve: boolean) => invoke<AgentRequest>('approval_decide', { id, approve });
+export const approvalSetMode = (host: string, cls: 'apply' | 'restart', mode: ApprovalMode) => invoke<ApprovalBook>('approval_set_mode', { host, class: cls, mode });
+export const mcpWriteHosts = () => invoke<McpInfo>('mcp_write_hosts');

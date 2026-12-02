@@ -1,5 +1,7 @@
 //! The CLI's pieces: connecting, following a job, and turning replies into readable text.
 
+pub mod mcp;
+
 use overseer_proto::client::Client;
 use overseer_proto::{BusyItem, JobRecord, JobState, Policy, StatusInfo, Task, TaskKind};
 use serde_json::Value;

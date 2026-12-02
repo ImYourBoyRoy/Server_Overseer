@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 overseer-proto.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 clap.workspace = true

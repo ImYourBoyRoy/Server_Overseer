@@ -67,6 +67,8 @@ as the newest version; the crates.io API `max_stable_version` is the stable one)
 
 ## Reproduce
 
+Signing (optional): see `deploy/README.md`. `pip install ziglang` provides the Zig compiler that `cargo-zigbuild` needs.
+
 Prerequisites on the Linux laptop: Rust with the targets below, `cargo-zigbuild` (`cargo install
 cargo-zigbuild --locked`), Zig on `PATH` (the spike used `pip install ziglang` in a throwaway venv, Zig
 0.17.1), `cargo-ndk`, the Android SDK and NDK, and the Tauri CLI 2.13.x. Use a separate

@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { accountsBook, rulesAll } from './api.ts';
+  import { agents } from './agents.svelte.ts';
   import { bulk } from './bulk.svelte.ts';
-  import type { Item } from './bulkrun.ts';
+  import type { Item, Run } from './bulkrun.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import { viewFor } from './daemon.svelte.ts';
   import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, fleetIssues, fleetTotals, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor, verdictOf } from './derive.ts';
   import type { TabId } from './derive.ts';
+  import AgentsPanel from './AgentsPanel.svelte';
   import RunPanel from './RunPanel.svelte';
   import StatusPill from './StatusPill.svelte';
   import type { AccountBook, BusyRules, Host, HostStatus } from './types.ts';
@@ -17,6 +19,7 @@
     busy,
     now,
     bundleVersion,
+    bundleSignature = null,
     accountsVersion,
     onselect,
     onaccounts,
@@ -30,6 +33,8 @@
     now: number;
     /** The daemon version this app would install, to flag older ones. */
     bundleVersion: string | null;
+    /** Whether that bundle is signed by the pinned release key (`valid`, `unsigned`, ...). */
+    bundleSignature?: string | null;
     /** Changes whenever accounts were edited elsewhere, so this page reloads them. */
     accountsVersion: number;
     onselect: (id: string, tab?: TabId) => void;
@@ -45,6 +50,7 @@
 
   onMount(() => {
     void bulk.init();
+    agents.start();
     rulesAll().then((r) => (savedRules = r)).catch(() => {});
   });
   $effect(() => {
@@ -125,11 +131,18 @@
 
   // ---- bulk actions ----
   let confirming = $state<BulkKind | null>(null);
-  let limits = $state({ maxParallel: 1, stopAfter: 1, backMinutes: 15 });
+  let limits = $state({ maxParallel: 1, stopAfter: 1, backMinutes: 15, canary: 0 });
 
   function ask(kind: BulkKind) {
     limits = { ...bulk.limitsFor(kind) };
     confirming = kind;
+  }
+
+  /** Select what a run did not get through and ask again; eligibility is checked afresh, so a server that is fine now is included. */
+  function retry(run: Run, hosts: string[]) {
+    if (working) return;
+    sel = Object.fromEntries(hosts.filter((h) => rows.some((r) => r.host.id === h)).map((h) => [h, true]));
+    ask(run.kind);
   }
 
   const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down' };
@@ -160,7 +173,7 @@
         uptimeBefore: r.status?.facts?.uptime_since ?? '',
       },
     }));
-    void bulk.saveLimits(kind, chosenLimits.maxParallel, chosenLimits.stopAfter);
+    void bulk.saveLimits(kind, chosenLimits.maxParallel, chosenLimits.stopAfter, chosenLimits.canary);
     bulk.start(kind, items, chosenLimits, onprobe);
   }
 
@@ -274,7 +287,9 @@
     </div>
   </section>
 
-  <RunPanel onselect={(id) => onselect(id)} />
+  <AgentsPanel {hosts} {now} onselect={(id) => onselect(id)} />
+
+  <RunPanel onselect={(id) => onselect(id)} onretry={retry} />
 
   <div class="grid" role="table" aria-label="Servers">
     <div class="g head" role="row">
@@ -363,6 +378,7 @@
 >
   {#if confirming === 'daemon'}
     <p>Installs the daemon this app carries{bundleVersion ? ` (v${bundleVersion})` : ''} on each server below, using the sudo password saved for it: a new install where it is missing, an update where it is old. Existing files are replaced and the daemon restarts; nothing else changes, and each server's policy and tasks are kept. The 3.x update engine is never installed from here.</p>
+    {#if bundleSignature}<p class={bundleSignature === 'valid' ? 'okline small' : 'warnline small'}>Bundle signature: {bundleSignature === 'valid' ? 'signed by your pinned release key ✓' : bundleSignature}.</p>{/if}
   {:else if confirming === 'updates'}
     <p>Asks each server's daemon to install every waiting update. Each is a job on that server that you can watch in its Activity tab, and this page follows each one to the end. Nothing is restarted.</p>
   {:else if confirming === 'shutdown'}
@@ -379,6 +395,9 @@
       <legend>Pace and safety</legend>
       <label>Work on up to <input type="number" min="1" max="8" bind:value={limits.maxParallel} aria-label="Servers at a time" /> server{limits.maxParallel === 1 ? '' : 's'} at a time</label>
       <label>Stop starting new servers after <input type="number" min="0" max="50" bind:value={limits.stopAfter} aria-label="Failures before stopping" /> failure{limits.stopAfter === 1 ? '' : 's'} <span class="muted small">(0 = never)</span></label>
+      {#if doing.length > 1}
+        <label>Start with <input type="number" min="0" max="3" bind:value={limits.canary} aria-label="Servers to try first" /> server{limits.canary === 1 ? '' : 's'} first, and carry on only if {limits.canary === 1 ? 'it succeeds' : 'they all succeed'} <span class="muted small">(0 = no canary)</span></label>
+      {/if}
       {#if confirming === 'reboot'}
         <label>Wait up to <input type="number" min="1" max="120" bind:value={limits.backMinutes} aria-label="Minutes to wait for a server to come back" /> minutes for each server to come back</label>
       {/if}
@@ -653,12 +672,15 @@
     margin-bottom: 0 !important;
     font-weight: 600;
   }
+  .okline {
+    color: var(--ok);
+  }
   .warnline {
     color: var(--restart);
   }
   @container (max-width: 64rem) {
     .g {
-      grid-template-columns: 2rem minmax(8rem, 1.4fr) 9.5rem minmax(8rem, 1fr) 6.5rem minmax(9rem, 1.3fr);
+      grid-template-columns: 2rem minmax(8rem, 1.4fr) 9.5rem minmax(8rem, 1fr) 6.5rem minmax(9rem, 1.3fr) 5.5rem;
     }
     .c-up,
     .c-load,
@@ -671,7 +693,7 @@
   }
   @container (max-width: 40rem) {
     .g {
-      grid-template-columns: 2rem 1fr 9.5rem 6.5rem;
+      grid-template-columns: 2rem 1fr 9.5rem 6.5rem 5.5rem;
     }
     .dmn,
     .needs {

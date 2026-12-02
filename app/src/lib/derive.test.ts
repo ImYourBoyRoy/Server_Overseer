@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
+import { policyChanges, guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
 import type { HostStatus } from './types.ts';
 import type { BulkFacts } from './derive.ts';
 
@@ -510,4 +510,30 @@ test('the guest-shutdown setup needs both hooks installed, the stop first and th
   assert.equal(guestHookState(both, pol([task('a', 'stop-guests'), task('b', 'guard-guests-off')])).ready, true);
   assert.equal(guestHookState(both, pol([task('b', 'guard-guests-off'), task('a', 'stop-guests')])).ready, false, 'the guard must come after the stop');
   assert.equal(guestHookState(both, pol([task('a', 'stop-guests', false), task('b', 'guard-guests-off')])).canAdd, true, 'a disabled task does not count');
+});
+
+test('saving a policy says in plain sentences what will change', () => {
+  const task = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `T ${id}`, note: '', enabled: true, on_failure: 'stop' as const, action: newAction('shutdown_vms'), source: 'window', added_by: '', added_at: 0, ...over });
+  const base = { busy: { ...DEFAULT_RULES, watch: ['apt', 'cargo'] }, before_reboot: [task('a'), task('b')], after_reboot: [] as ReturnType<typeof task>[] };
+  const copy = () => JSON.parse(JSON.stringify(base)) as typeof base;
+  assert.deepEqual(policyChanges(base, copy()), []);
+  const e = copy();
+  e.busy.watch = ['apt', 'make'];
+  e.busy.cpu_percent = 0;
+  e.busy.on_busy = 'block';
+  e.before_reboot = [task('b', { enabled: false }), task('a', { on_failure: 'continue' }), task('c')];
+  e.after_reboot = [task('d', { action: newAction('start_vms') })];
+  const got = policyChanges(base, e);
+  assert.ok(got.includes('Busy rules: now also watching make.'));
+  assert.ok(got.includes('Busy rules: no longer watching cargo.'));
+  assert.ok(got.some((l) => /CPU threshold goes from 200% to 0% \(off\)/.test(l)));
+  assert.ok(got.some((l) => /now refuse restarts/.test(l)));
+  assert.ok(got.some((l) => l.startsWith('Added before the reboot: T c')));
+  assert.ok(got.some((l) => l.startsWith('Added after the reboot: T d')));
+  assert.ok(got.includes('Turned off before the reboot: T b.'));
+  assert.ok(got.includes('Changed before the reboot: T a now carries on if it fails.'));
+  assert.ok(got.includes('Reordered the tasks before the reboot.'));
+  const gone = copy();
+  gone.before_reboot = [task('b')];
+  assert.deepEqual(policyChanges(base, gone), ['Removed before the reboot: T a.']);
 });

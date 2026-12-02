@@ -58,6 +58,8 @@ pub struct InstallOptions {
 pub struct BundleInfo {
     pub version: String,
     pub path: String,
+    /// `valid`, `unsigned`, `signed, but no trusted key is pinned`, or `refused: why`.
+    pub signature: String,
 }
 
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
@@ -102,6 +104,24 @@ fn is_bundle(p: &Path) -> bool {
         .all(|f| p.join(f).is_file())
 }
 
+/// The bundle to install, after its checksums and (when a release key is pinned) its signature have been checked.
+/// The second value is a sentence for the install log.
+pub async fn locate_verified_bundle() -> Result<(PathBuf, String), String> {
+    let bundle = locate_bundle()?;
+    let dir = bundle.clone();
+    let sig = tokio::task::spawn_blocking(move || crate::signing::verify_bundle(&dir, &crate::signing::signers_path()))
+        .await
+        .map_err(|e| e.to_string())??;
+    let note = match sig {
+        crate::signing::Signature::Valid => "The bundle's checksums match and it is signed by your pinned release key.",
+        crate::signing::Signature::Unverifiable => {
+            "The bundle's checksums match. It is signed, but no release key is pinned here, so the signature was not checked."
+        }
+        crate::signing::Signature::Unsigned => "The bundle's checksums match. It is not signed.",
+    };
+    Ok((bundle, note.to_string()))
+}
+
 pub fn bundle_info() -> Result<BundleInfo, String> {
     let p = locate_bundle()?;
     let version = p
@@ -111,7 +131,11 @@ pub fn bundle_info() -> Result<BundleInfo, String> {
         .and_then(|n| n.split('-').next())
         .unwrap_or("?")
         .to_string();
-    Ok(BundleInfo { version, path: p.display().to_string() })
+    let signature = match crate::signing::verify_bundle(&p, &crate::signing::signers_path()) {
+        Ok(s) => s.label().to_string(),
+        Err(e) => format!("refused: {e}"),
+    };
+    Ok(BundleInfo { version, path: p.display().to_string(), signature })
 }
 
 /// The sudo command that installs the staged bundle. The only variable part is a validated user name.

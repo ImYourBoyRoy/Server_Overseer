@@ -5,6 +5,7 @@
 //! frames are bounded. The executor still re-validates against live system state; this crate only makes
 //! malformed or hostile input unrepresentable.
 
+pub mod approvals;
 pub mod policy;
 pub use policy::{BusyItem, BusyRules, Census, OnBusy, OnFailure, Policy, Task, TaskKind, busy_items};
 

@@ -2,8 +2,9 @@
 // back. History and the limits are saved by the backend; nothing here is a secret.
 
 import { bulkPrefs, bulkSetExcluded, bulkSetLimits, daemonCall, historyClear, historyLoad, historySave, installDaemonSaved, onInstallProgress, settingsBackup } from './api.ts';
-import type { Handle, Item, Run } from './bulkrun.ts';
-import { clampSettings, DEFAULTS, execute, newRun } from './bulkrun.ts';
+import type { Handle, Item, Run, RunSettings } from './bulkrun.ts';
+import { clampSettings, DEFAULTS, execute, newRun, runSummary } from './bulkrun.ts';
+import { notify } from './notify.ts';
 import type { Env } from './bulkwork.ts';
 import { makeWork } from './bulkwork.ts';
 import { viewFor } from './daemon.svelte.ts';
@@ -87,24 +88,24 @@ class BulkStore {
   }
 
   /** The limits to start with for this kind: what was saved, else the defaults. */
-  limitsFor(kind: BulkKind): { maxParallel: number; stopAfter: number; backMinutes: number } {
+  limitsFor(kind: BulkKind): RunSettings {
     const saved = this.prefs.limits[kind];
-    return clampSettings(saved ? { maxParallel: saved.max_parallel, stopAfter: saved.stop_after } : {}, kind);
+    return clampSettings(saved ? { maxParallel: saved.max_parallel, stopAfter: saved.stop_after, canary: saved.canary } : {}, kind);
   }
 
   defaultsFor(kind: BulkKind) {
     return DEFAULTS[kind];
   }
 
-  async saveLimits(kind: BulkKind, maxParallel: number, stopAfter: number): Promise<void> {
+  async saveLimits(kind: BulkKind, maxParallel: number, stopAfter: number, canary: number): Promise<void> {
     try {
-      this.prefs = await bulkSetLimits(kind, { max_parallel: maxParallel, stop_after: stopAfter });
+      this.prefs = await bulkSetLimits(kind, { max_parallel: maxParallel, stop_after: stopAfter, canary });
     } catch (e) {
       this.problem = String(e);
     }
   }
 
-  start(kind: BulkKind, items: Item[], limits: { maxParallel: number; stopAfter: number; backMinutes?: number }, probe: (id: string) => Promise<HostStatus>): void {
+  start(kind: BulkKind, items: Item[], limits: Partial<RunSettings>, probe: (id: string) => Promise<HostStatus>): void {
     if (this.working) return;
     const settings = clampSettings(limits, kind);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -121,6 +122,13 @@ class BulkStore {
         if (i >= 0) this.history[i] = rec;
         else this.history.unshift(rec);
       },
+    });
+    // Tell the person when it ends, unless they are looking at the window and everything went well.
+    void this.handle.done.then(() => {
+      const failed = run.steps.some((s) => s.state === 'failed' || s.state === 'unknown');
+      if (run.state === 'done' && !failed && document.hasFocus()) return;
+      const verdict = run.state === 'breaker' ? 'stopped early' : run.state === 'stopped' ? 'stopped' : failed ? 'finished with problems' : 'finished';
+      void notify(`${run.title}: ${verdict}`, runSummary(run));
     });
   }
 

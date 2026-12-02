@@ -56,6 +56,16 @@ loaded it, undoing the change if not. A file of that name that Overseer did not 
   touch packages outside the plan. A reboot needs the id of the verdict you reviewed.
 - Stopping `overseer-exec` waits for a running job (`TimeoutStopSec=30min`); it does not kill it.
 
+## Signing the bundle
+
+`build-bundle.sh` signs `SHA256SUMS` when a release key exists at `~/.config/overseer/signing/release_ed25519` (or the file
+named by `OVERSEER_SIGNING_KEY`; `OVERSEER_NO_SIGN=1` skips it). Create one with
+`ssh-keygen -t ed25519 -C overseer-release -f ~/.config/overseer/signing/release_ed25519` and keep it out of this repository.
+The desktop app pins the public half in `~/.config/overseer/release_signers`
+(`overseer-release namespaces="overseer-bundle" ssh-ed25519 AAAA…`): with that file present it installs only a bundle whose
+files match the checksum list and whose list carries a valid signature from that key. Hosts still check the checksums;
+the signature is verified on the machine that holds the key, before anything is sent.
+
 ## Hooks
 
 `hooks/` holds two templates for stopping a host's virtual machines cleanly before a restart: `guard-guests-off` (a check,

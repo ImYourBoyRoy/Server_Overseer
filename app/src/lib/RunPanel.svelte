@@ -2,9 +2,11 @@
   import { bulk } from './bulk.svelte.ts';
   import { runSummary } from './bulkrun.ts';
   import type { Run, Step, StepState } from './bulkrun.ts';
+  import { unfinishedHosts } from './bulkrun.ts';
   import { duration } from './derive.ts';
+  import { notificationsOn, setNotificationsOn } from './notify.ts';
 
-  let { onselect }: { onselect: (id: string) => void } = $props();
+  let { onselect, onretry }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void } = $props();
 
   let tick = $state(Date.now());
   $effect(() => {
@@ -28,8 +30,9 @@
   }
   const when = (sec: number) => new Date(sec * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const tone = (state: string) => (state === 'running' ? 'run' : state === 'done' ? 'ok' : state === 'breaker' ? 'bad' : 'muted');
-  const limitsText = (r: Run) => `up to ${r.settings.maxParallel} at a time · ${r.settings.stopAfter ? `stops after ${r.settings.stopAfter} failure${r.settings.stopAfter === 1 ? '' : 's'}` : 'never stops early'}`;
+  const limitsText = (r: Run) => `up to ${r.settings.maxParallel} at a time · ${r.settings.stopAfter ? `stops after ${r.settings.stopAfter} failure${r.settings.stopAfter === 1 ? '' : 's'}` : 'never stops early'}${r.settings.canary ? ` · ${r.settings.canary} canary first` : ''}`;
 
+  let notifyOn = $state(notificationsOn());
   let backupNote = $state('');
   async function backup() {
     backupNote = '';
@@ -65,6 +68,7 @@
       {#if active.state === 'running'}
         <button class="secondary" onclick={() => bulk.stop()}>Stop starting new servers</button>
       {:else}
+        {#if unfinishedHosts(active).length}<button class="secondary" onclick={() => onretry(active, unfinishedHosts(active))}>Retry the {unfinishedHosts(active).length} that did not finish</button>{/if}
         <button class="secondary" onclick={() => bulk.dismiss()}>Dismiss</button>
       {/if}
     </header>
@@ -97,12 +101,14 @@
             <p class="muted small">{limitsText(r)}{r.ended ? ` · took ${duration(r.started, r.ended, 0)}` : ''}</p>
             {#if r.note}<p class="note">{r.note}</p>{/if}
             {@render steps(r.steps, 0)}
+            {#if r.state !== 'running' && unfinishedHosts(r).length}<p><button class="secondary small" onclick={() => onretry(r, unfinishedHosts(r))}>Retry the {unfinishedHosts(r).length} that did not finish</button></p>{/if}
           </details>
         </li>
       {/each}
     </ul>
   {/if}
   <div class="tools">
+    <label class="notify"><input type="checkbox" bind:checked={notifyOn} onchange={() => setNotificationsOn(notifyOn)} /> Notify me when a run ends</label>
     <button class="secondary small" onclick={backup}>Back up app settings</button>
     <button class="secondary small" onclick={() => bulk.clearHistory()} disabled={past.length === 0}>Clear history</button>
     {#if backupNote}<span class="muted small" role="status">{backupNote}</span>{/if}
@@ -301,6 +307,12 @@
     gap: 0.2rem 0.7rem;
     align-items: baseline;
     cursor: pointer;
+  }
+  .notify {
+    font-size: 0.86rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
   }
   .tools {
     display: flex;
