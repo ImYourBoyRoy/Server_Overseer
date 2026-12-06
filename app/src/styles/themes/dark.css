@@ -1,0 +1,54 @@
+/* Dark theme: overrides palette tokens only. Applied when the system prefers dark (unless data-theme="light"),
+   or always with <html data-theme="dark">. Keep the two blocks identical. To add a theme, copy this file,
+   change the selector to :root[data-theme='yourname'] and the values, and import it from ../index.css. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0e131a;
+    --surface: #161d27;
+    --surface-2: #1d2733;
+    --border: #2a3646;
+    --border-ctl: #6b7b90;
+    --text: #e7ecf3;
+    --muted: #9aa8ba;
+    --accent: #4d9bf0;
+    --accent-text: #08121f;
+    --ok: #5fd08a;
+    --ok-bg: #12301f;
+    --restart: #f0b04d;
+    --restart-bg: #33260f;
+    --updates: #6db3f5;
+    --updates-bg: #0f2a45;
+    --down: #ff8a80;
+    --down-bg: #3a1714;
+    --loading: #9aa8ba;
+    --loading-bg: #222c39;
+    --on-down: #1a0604;
+    --on-warn: #1a1204;
+    --shadow: none;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #0e131a;
+  --surface: #161d27;
+  --surface-2: #1d2733;
+  --border: #2a3646;
+  --border-ctl: #6b7b90;
+  --text: #e7ecf3;
+  --muted: #9aa8ba;
+  --accent: #4d9bf0;
+  --accent-text: #08121f;
+  --ok: #5fd08a;
+  --ok-bg: #12301f;
+  --restart: #f0b04d;
+  --restart-bg: #33260f;
+  --updates: #6db3f5;
+  --updates-bg: #0f2a45;
+  --down: #ff8a80;
+  --down-bg: #3a1714;
+  --loading: #9aa8ba;
+  --loading-bg: #222c39;
+  --on-down: #1a0604;
+  --on-warn: #1a1204;
+  --shadow: none;
+}

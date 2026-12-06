@@ -1,0 +1,274 @@
+/* CopySettingsDialog.svelte: copy (or undo copying) a device's update settings to other devices (class prefix `cps-`).
+   Colors come from the same tokens as the settings card, so light and dark both work; nothing relies on color alone
+   (badges and marks carry words or symbols). */
+/* display is set only while open: a plain `display: flex` would show a closed dialog */
+.cps-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.cps-dialog > .dialog-title {
+  margin: 0;
+}
+.cps-lead {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.cps-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.cps-h4 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.cps-h4:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.cps-p {
+  margin: 0;
+}
+.cps-field {
+  margin: 0;
+  max-width: 22rem;
+}
+.cps-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+.cps-fieldset {
+  margin: 0;
+  background: var(--surface-2);
+}
+.cps-fieldset:disabled {
+  opacity: 0.6;
+}
+.cps-fieldset .field-check {
+  align-items: flex-start;
+  margin-bottom: var(--sp-2);
+}
+.cps-code {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+.cps-details > summary {
+  cursor: pointer;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+}
+.cps-details > summary:focus-visible,
+.cps-detail > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* the servers to copy to */
+.cps-to-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+}
+.cps-to-tools {
+  display: inline-flex;
+  gap: var(--sp-2);
+}
+.cps-targets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.cps-target {
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.cps-off {
+  border-style: dashed;
+}
+.cps-target-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+.cps-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+.cps-why {
+  font-size: var(--fs-sm);
+  min-width: 0;
+}
+.cps-detail {
+  margin-top: var(--sp-3);
+}
+.cps-detail > summary {
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.cps-sent {
+  margin: var(--sp-2) 0;
+  padding-left: 1.2rem;
+  font-size: var(--fs-md);
+}
+.cps-locks {
+  list-style: none;
+  margin: var(--sp-3) 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  gap: var(--sp-2);
+}
+.cps-lock {
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+/* a lock that would stop a pending security update, and a lock whose version differs from the source's */
+.cps-red {
+  border-color: var(--down);
+  background: var(--down-bg);
+}
+.cps-amber {
+  border-color: var(--restart);
+  background: var(--restart-bg);
+}
+.cps-skip {
+  border-style: dashed;
+}
+.cps-lock-label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+.cps-lock-label input {
+  margin-top: 0.2rem;
+}
+.cps-lock-text {
+  font-size: var(--fs-xs);
+}
+.cps-mark {
+  flex: none;
+  width: 1rem;
+  text-align: center;
+  font-weight: var(--fw-bold);
+}
+.cps-banner {
+  margin: var(--sp-2) 0;
+  font-size: var(--fs-sm);
+}
+.cps-after {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* pace, notice and footer */
+.cps-pace {
+  padding: 0 var(--sp-1);
+}
+.cps-limits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 0;
+}
+.cps-limits label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.cps-num {
+  width: 4.2rem;
+  padding: 0.3rem 0.5rem;
+}
+.cps-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--restart);
+  border-radius: var(--radius-sm);
+  background: var(--restart-bg);
+  font-size: var(--fs-sm);
+}
+.cps-ack input {
+  margin-top: 0.2rem;
+}
+.cps-foot {
+  position: sticky;
+  bottom: -1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.cps-totals {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+/* progress */
+.cps-meter {
+  margin: var(--sp-3) 0;
+}
+.cps-steps {
+  list-style: none;
+  margin: var(--sp-3) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cps-step {
+  display: grid;
+  grid-template-columns: 1.4rem minmax(6rem, 11rem) minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-md);
+}
+.cps-step:first-child {
+  border-top: 0;
+}
+.cps-step-ok .cps-mark {
+  color: var(--ok);
+}
+.cps-step-failed .cps-mark,
+.cps-step-failed .cps-step-text {
+  color: var(--down);
+}
+.cps-step-running .cps-mark,
+.cps-step-starting .cps-mark {
+  color: var(--updates);
+}
+.cps-step-skipped .cps-step-text,
+.cps-step-queued .cps-step-text {
+  color: var(--muted);
+}
+.cps-step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

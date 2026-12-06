@@ -2,10 +2,26 @@
 // breaker that stops starting new servers after too many failures, and a stop that never touches a server already
 // being worked on. Plain TypeScript with injected dependencies, so it is tested without a window or a host.
 
+import type { AccountChoice, UpdateSettings } from './types.ts';
 import type { BulkKind } from './derive.ts';
 
 export type StepState = 'queued' | 'starting' | 'running' | 'waiting' | 'ok' | 'failed' | 'skipped' | 'unknown';
 export type RunState = 'running' | 'done' | 'stopped' | 'breaker';
+
+/** The symbol and the word for each step state, shared by every list of steps (a symbol alone is never the only signal). */
+export const STEP_MARK: Record<StepState, string> = { queued: '…', starting: '↻', running: '↻', waiting: '⏳', ok: '✓', failed: '✕', skipped: '–', unknown: '?' };
+export const STEP_WORD: Record<StepState, string> = { queued: 'Waiting', starting: 'Starting', running: 'Running', waiting: 'Waiting', ok: 'Done', failed: 'Failed', skipped: 'Skipped', unknown: 'Unknown' };
+
+/** What a settings write needs to be undone, saved in the run's history BEFORE the first write (so a crash between the host's
+ * write and the history save cannot lose `before`). `revision_after` is filled in once the host confirmed the write. */
+export interface StepUndo {
+  /** The managed settings the host had when the preview was read. */
+  before: UpdateSettings;
+  /** What was (or will be) written. */
+  result: UpdateSettings;
+  revision_before: string;
+  revision_after?: string;
+}
 
 export interface Step {
   host: string;
@@ -13,6 +29,8 @@ export interface Step {
   state: StepState;
   text: string;
   jobId?: string;
+  /** Settings runs only: the write-ahead undo record. */
+  undo?: StepUndo;
   /** Epoch milliseconds. */
   startedAt?: number;
   endedAt?: number;
@@ -40,18 +58,36 @@ export interface Run {
   settings: RunSettings;
   steps: Step[];
   note: string;
+  /** Settings runs only: the server the settings were copied from (this file is private, under the app's own folder). */
+  source?: string;
+  /** Settings runs only: the id of the run this one undoes. */
+  undoOf?: string;
+}
+
+/** What a settings write needs to know, read when the preview was made. */
+export interface SettingsMeta {
+  /** The revision of the host's policy file the preview saw; a write quotes it and a different one is never overwritten. */
+  expectRevision: string;
+  before: UpdateSettings;
+  result: UpdateSettings;
+  /** An undo only: the settings the host must still hold for this to be an undo. Anything else is reported as "moved on". */
+  holds?: UpdateSettings;
+  /** An undo only: the file may have changed elsewhere since (the revision differs) while `holds` still matches; the write then uses a fresh revision. */
+  fileMayChange?: boolean;
 }
 
 /** What the work for one server needs to know, read when the run was planned. */
 export interface Meta {
   /** The daemon is not installed yet (a first install, not an update). */
   fresh?: boolean;
-  /** The 3.x engine is already there, so the fleet policy may be installed with the daemon. */
-  installPolicy?: boolean;
+  /** The account a first install runs as, chosen by the person for this run. An update keeps the account the host records. */
+  account?: AccountChoice;
   /** The name the daemon reports for its own machine; a shutdown must repeat it. */
   daemonHost?: string;
   /** `uptime_since` before a restart, to tell the machine really restarted. */
   uptimeBefore?: string;
+  /** A settings run: what to write, and what it replaces. */
+  settings?: SettingsMeta;
 }
 
 export interface Item {
@@ -84,6 +120,9 @@ export const DEFAULTS: Record<BulkKind, { maxParallel: number; stopAfter: number
   updates: { maxParallel: 4, stopAfter: 3, canary: 0 },
   reboot: { maxParallel: 1, stopAfter: 1, canary: 0 },
   shutdown: { maxParallel: 1, stopAfter: 1, canary: 0 },
+  // A settings write is cheap and reversible; the canary proves the shape on the first server (the daemon accepts it,
+  // apt-mark works there, the reply equals the preview) before the rest.
+  settings: { maxParallel: 4, stopAfter: 2, canary: 1 },
 };
 
 export const BACK_MINUTES = 15;
@@ -94,9 +133,21 @@ export function clampSettings(s: Partial<RunSettings>, kind: BulkKind): RunSetti
   return { maxParallel: n(s.maxParallel, 1, 8, d.maxParallel), stopAfter: n(s.stopAfter, 0, 50, d.stopAfter), backMinutes: n(s.backMinutes, 1, 120, BACK_MINUTES), canary: n(s.canary, 0, 3, d.canary) };
 }
 
+/** What is wrong with the pace values as typed, or ''. An emptied number box is `null`, which must not pass as a number. */
+export function limitsProblem(l: { maxParallel: unknown; stopAfter: unknown; canary: unknown; backMinutes?: unknown }): string {
+  const whole = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+  if (!whole(l.maxParallel, 1, 8)) return 'Servers at a time must be a whole number from 1 to 8.';
+  if (!whole(l.stopAfter, 0, 50)) return 'Failures before stopping must be a whole number from 0 to 50.';
+  if (!whole(l.canary, 0, 3)) return 'Servers to try first must be a whole number from 0 to 3.';
+  if (l.backMinutes !== undefined && !whole(l.backMinutes, 1, 120)) return 'Minutes to wait must be a whole number from 1 to 120.';
+  return '';
+}
+
 export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : typeof e === 'string' ? e : (e as { message?: string })?.message ?? String(e));
 
-export function newRun(kind: BulkKind, title: string, items: Item[], settings: RunSettings, nowMs: number, id: string): Run {
+const copyOf = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+export function newRun(kind: BulkKind, title: string, items: Item[], settings: RunSettings, nowMs: number, id: string, extra: { source?: string; undoOf?: string } = {}): Run {
   return {
     id,
     kind,
@@ -106,7 +157,16 @@ export function newRun(kind: BulkKind, title: string, items: Item[], settings: R
     state: 'running',
     settings,
     note: '',
-    steps: items.map((i) => ({ host: i.host, name: i.name, state: i.ok ? 'queued' : 'skipped', text: i.ok ? 'Waiting for a free slot.' : i.reason })),
+    ...(extra.source ? { source: extra.source } : {}),
+    ...(extra.undoOf ? { undoOf: extra.undoOf } : {}),
+    steps: items.map((i) => ({
+      host: i.host,
+      name: i.name,
+      state: i.ok ? 'queued' : 'skipped',
+      text: i.ok ? 'Waiting for a free slot.' : i.reason,
+      // Write-ahead: the record that undoes a settings write exists (and is saved by the first `save()`) before any write.
+      ...(i.ok && i.meta?.settings ? { undo: { before: copyOf(i.meta.settings.before), result: copyOf(i.meta.settings.result), revision_before: i.meta.settings.expectRevision } } : {}),
+    })),
   };
 }
 
@@ -185,7 +245,8 @@ export function execute(run: Run, items: Item[], deps: Deps): Handle {
       await pool(first, canary, 1);
       if (first.some((x) => run.steps[x.i].state === 'failed')) {
         tripped = true;
-        run.note = `A canary server failed, so the other ${rest.length} ${rest.length === 1 ? 'was' : 'were'} not started.`;
+        const named = first.filter((x) => run.steps[x.i].state === 'failed').map((x) => run.steps[x.i].name).join(', ');
+        run.note = `A canary server failed, so the other ${rest.length} ${rest.length === 1 ? 'was' : 'were'} not started. Failed: ${named}.`;
         for (const x of rest) {
           run.steps[x.i].state = 'skipped';
           run.steps[x.i].text = 'Not started: the canary failed.';

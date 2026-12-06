@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clampSettings, DEFAULTS, execute, newRun, runSummary, unfinishedHosts } from './bulkrun.ts';
-import type { Control, Item, Run } from './bulkrun.ts';
+import { clampSettings, DEFAULTS, execute, limitsProblem, newRun, runSummary, STEP_MARK, STEP_WORD, unfinishedHosts } from './bulkrun.ts';
+import type { Control, Item, Run, SettingsMeta } from './bulkrun.ts';
 import { makeWork } from './bulkwork.ts';
 import type { Env } from './bulkwork.ts';
-import type { HostStatus, JobRecord, Reply } from './types.ts';
+import type { HostStatus, JobRecord, Operation, Reply, SettingsInfo, UpdateSettings } from './types.ts';
 
 const items = (n: number, bad: number[] = []): Item[] => Array.from({ length: n }, (_, i) => ({ host: `h${i}`, name: `h${i}`, ok: !bad.includes(i), reason: bad.includes(i) ? 'Not eligible.' : '' }));
 const settings = (maxParallel: number, stopAfter: number, canary = 0) => clampSettings({ maxParallel, stopAfter, canary }, 'updates');
@@ -261,13 +261,17 @@ test('a shutdown is done when the machine stops answering, and fails when it doe
   await assert.rejects(makeWork('shutdown', stuck.env, clampSettings({}, 'shutdown'))(it({ daemonHost: 'builder' }), ctlFor()), /still answering/);
 });
 
-test('a daemon install never installs the update engine, and installs the policy only on a first install where 3.x is there', async () => {
+test('a first install uses only the account the person chose; an update keeps the host\'s own; nothing is ever defaulted', async () => {
   const a = fake();
-  await makeWork('daemon', a.env, settings(1, 0))(it({ fresh: true, installPolicy: true }), ctlFor());
-  assert.match(a.s.calls[0], /"install_engine":false,"install_policy":true/);
+  await makeWork('daemon', a.env, settings(1, 0))(it({ fresh: true, account: { mode: 'create', name: 'overseer' } }), ctlFor());
+  assert.match(a.s.calls[0], /"account":\{"mode":"create","name":"overseer"\},"install_policy":false/);
   const b = fake();
-  await makeWork('daemon', b.env, settings(1, 0))(it({ fresh: false, installPolicy: true }), ctlFor());
-  assert.match(b.s.calls[0], /"install_engine":false,"install_policy":false/);
+  await makeWork('daemon', b.env, settings(1, 0))(it({ fresh: false, account: { mode: 'create', name: 'overseer' } }), ctlFor());
+  assert.match(b.s.calls[0], /"account":\{"mode":"keep"\},"install_policy":false/, 'an update never creates or switches an account');
+  const c = fake();
+  await assert.rejects(makeWork('daemon', c.env, settings(1, 0))(it({ fresh: true }), ctlFor()), /No account was chosen/);
+  assert.equal(c.s.calls.length, 0, 'nothing is sent to the host without a choice');
+  assert.ok(![a, b].some((x) => /install_engine/.test(x.s.calls[0])), 'there is no engine option any more');
 });
 
 test('retry covers what failed or was held back, and nothing that was simply not needed', async () => {
@@ -284,4 +288,311 @@ test('retry covers what failed or was held back, and nothing that was simply not
   await h.done;
   assert.deepEqual(h.run.steps.map((s) => s.state), ['ok', 'failed', 'skipped', 'skipped', 'skipped']);
   assert.deepEqual(unfinishedHosts(h.run), ['h1', 'h2', 'h3'], 'h4 was never eligible, so it is not retried');
+});
+
+// ---- copying update settings (docs/SETTINGS_COPY.md 6.1, cases 18 to 30) ------------------------------------------
+
+const cfg = (over: Partial<UpdateSettings> = {}): UpdateSettings => ({ upgrade_mode: 'full', cache_clean: 'all', skip: [], locks: [], ...over });
+const BEFORE = cfg();
+const RESULT = cfg({ cache_clean: 'obsolete', locks: [{ package: 'a' }] });
+const sinfo = (managed: UpdateSettings, revision = 'r1', held: string[] = []): SettingsInfo => ({ revision, path: '/etc/fleet.policy', exists: true, managed, file: { hold: [], skip: [] }, locks_applied: held, writable: true, note: '' });
+/** What the host answers after it wrote RESULT: its own stamp on the new lock. */
+const WRITTEN = sinfo(cfg({ cache_clean: 'obsolete', locks: [{ package: 'a', version: '1.0', since: '2026-12-06' }] }), 'r2', ['a']);
+const sitem = (host: string, over: Partial<SettingsMeta> = {}): Item => ({ host, name: host, ok: true, reason: '', meta: { settings: { expectRevision: 'r1', before: BEFORE, result: RESULT, ...over } } });
+const refused = { kind: 'remote', code: 'refused', message: 'The daemon refused: apt-mark failed.' };
+const lost = { kind: 'unreachable', message: 'The connection dropped.' };
+
+interface HostScript {
+  /** Answers to `get_update_settings`, in order (the last one repeats). A non-info value is thrown. */
+  reads?: unknown[];
+  /** Answers to `set_update_settings`, in order (the last one repeats). */
+  sets?: unknown[];
+}
+
+/** An Env whose daemon calls are scripted per host and logged in order, together with every history save. */
+function settingsFake(hosts: Record<string, HostScript>) {
+  const log: string[] = [];
+  const sent: { host: string; revision: string; settings: UpdateSettings }[] = [];
+  const applied: string[] = [];
+  const { env } = fake();
+  const next = (h: string, key: 'reads' | 'sets'): unknown => {
+    const list = (hosts[h]?.[key] ?? []) as unknown[];
+    return list.length > 1 ? list.shift() : list[0];
+  };
+  env.call = async (h: string, op: Operation) => {
+    if (op.op === 'get_update_settings') {
+      log.push(`call ${h} get`);
+      const x = next(h, 'reads');
+      if (x && typeof x === 'object' && 'managed' in x) return { kind: 'update_settings', info: x as SettingsInfo } as Reply;
+      throw x ?? new Error('no scripted read');
+    }
+    if (op.op === 'set_update_settings') {
+      log.push(`call ${h} set ${op.expect_revision}`);
+      sent.push({ host: h, revision: op.expect_revision, settings: op.settings });
+      const x = next(h, 'sets');
+      if (x && typeof x === 'object' && 'managed' in x) return { kind: 'update_settings', info: x as SettingsInfo } as Reply;
+      throw x ?? new Error('no scripted write');
+    }
+    throw new Error(`unexpected ${op.op}`);
+  };
+  env.settingsApplied = (h) => void applied.push(h);
+  return { env, log, sent, applied };
+}
+
+function runSettingsRun(list: Item[], f: ReturnType<typeof settingsFake>, limits: { maxParallel?: number; stopAfter?: number; canary?: number } = {}) {
+  const s = clampSettings({ maxParallel: 1, stopAfter: 2, canary: 0, ...limits }, 'settings');
+  const run = newRun('settings', 'Copy update settings', list, s, 1_000_000, 's1');
+  const h = execute(run, list, {
+    nowMs: () => 0,
+    work: makeWork('settings', f.env, s),
+    save: (r) => void f.log.push(`save ${JSON.stringify(r.steps.map((x) => x.undo?.before ?? null))}`),
+  });
+  return h;
+}
+
+const GOOD: HostScript = { reads: [sinfo(BEFORE)], sets: [WRITTEN] };
+
+test('settings runs default to 4 at a time, stop after 2 failures and try 1 canary first', () => {
+  assert.deepEqual(DEFAULTS.settings, { maxParallel: 4, stopAfter: 2, canary: 1 });
+  assert.deepEqual(clampSettings({}, 'settings'), { maxParallel: 4, stopAfter: 2, backMinutes: 15, canary: 1 });
+});
+
+test('a settings write reads first, writes the previewed document with the previewed revision, verifies the reply and records revision_after', async () => {
+  const f = settingsFake({ h0: GOOD });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'ok');
+  assert.match(h.run.steps[0].text, /Written and verified\. Held now: a\./);
+  assert.deepEqual(f.sent, [{ host: 'h0', revision: 'r1', settings: RESULT }]);
+  assert.equal(f.sent[0].settings.locks[0].version, undefined, 'a new lock is sent without a version or date');
+  assert.deepEqual(h.run.steps[0].undo, { before: BEFORE, result: RESULT, revision_before: 'r1', revision_after: 'r2' });
+  assert.deepEqual(f.applied, ['h0'], 'the window is told what the host holds now');
+});
+
+test('18. a failed canary ends the run before any other server is written, and the note names it', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE)], sets: [refused] }, h1: GOOD, h2: GOOD });
+  const h = runSettingsRun([sitem('h0'), sitem('h1'), sitem('h2')], f, { maxParallel: 4, canary: 1 });
+  await h.done;
+  assert.equal(h.run.state, 'breaker');
+  assert.deepEqual(f.sent.map((s) => s.host), ['h0'], 'nothing else was written (nor even read)');
+  assert.ok(!f.log.some((l) => /call h1|call h2/.test(l)));
+  assert.match(h.run.note, /canary/i);
+  assert.match(h.run.note, /h0/);
+  assert.deepEqual(h.run.steps.map((s) => s.state), ['failed', 'skipped', 'skipped']);
+  assert.match(h.run.steps[0].text, /apt-mark failed/);
+});
+
+test('19. two failures with stopAfter 2: the rest are "Not started" and the run is stopped by the breaker', async () => {
+  const bad: HostScript = { reads: [sinfo(BEFORE)], sets: [refused] };
+  const f = settingsFake({ h0: bad, h1: { reads: [sinfo(BEFORE)], sets: [refused] }, h2: GOOD, h3: GOOD });
+  const h = runSettingsRun([sitem('h0'), sitem('h1'), sitem('h2'), sitem('h3')], f, { stopAfter: 2, canary: 0 });
+  await h.done;
+  assert.equal(h.run.state, 'breaker');
+  assert.deepEqual(h.run.steps.map((s) => s.state), ['failed', 'failed', 'skipped', 'skipped']);
+  assert.match(h.run.steps[2].text, /^Not started/);
+  assert.deepEqual(unfinishedHosts(h.run), ['h0', 'h1', 'h2', 'h3']);
+});
+
+test('20. a server that answers Busy at the write is skipped, not failed, and is picked up by retry', async () => {
+  const busy = { kind: 'remote', code: 'busy', message: 'A job is already running.' };
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE)], sets: [busy] }, h1: GOOD, h2: GOOD });
+  const h = runSettingsRun([sitem('h0'), sitem('h1'), sitem('h2')], f, { stopAfter: 1, canary: 0 });
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'skipped');
+  assert.match(h.run.steps[0].text, /^Not started: a job is running/);
+  assert.equal(h.run.state, 'done', 'a busy server does not trip the breaker, even with stopAfter 1');
+  assert.deepEqual(h.run.steps.slice(1).map((s) => s.state), ['ok', 'ok']);
+  assert.deepEqual(unfinishedHosts(h.run), ['h0']);
+});
+
+test('21. a revision that differs from the preview fails the step and sends nothing', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE, 'r9')], sets: [WRITTEN] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'failed');
+  assert.match(h.run.steps[0].text, /Changed since you looked at it/);
+  assert.equal(f.sent.length, 0);
+});
+
+test('a stale answer from the host means the same as a changed revision', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE)], sets: [{ kind: 'remote', code: 'stale', message: 'stale' }] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.match(h.run.steps[0].text, /Changed since you looked at it/);
+  assert.equal(f.sent.length, 1, 'and it is not retried');
+});
+
+test('22. a lost reply with a re-read equal to the result is a success, and nothing is written twice', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE), sinfo(RESULT, 'r2', ['a'])], sets: [lost] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'ok');
+  assert.equal(h.run.steps[0].text, 'Applied; the reply was lost.');
+  assert.equal(f.sent.length, 1);
+  assert.equal(h.run.steps[0].undo?.revision_after, 'r2', 'the undo record still gets its revision');
+});
+
+test('23. a lost reply with a re-read equal to the old settings fails the step, and nothing is written twice', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE), sinfo(BEFORE)], sets: [lost] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'failed');
+  assert.match(h.run.steps[0].text, /Not applied/);
+  assert.equal(f.sent.length, 1);
+  assert.equal(h.run.steps[0].undo?.revision_after, undefined);
+});
+
+test('24. a lost reply that cannot be re-read is an unknown result, counted as a failure, offered for retry, and never resent', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE), lost], sets: [lost] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'failed');
+  assert.match(h.run.steps[0].text, /Unknown result/);
+  assert.equal(f.sent.length, 1, 'the worker never resent the write');
+  assert.deepEqual(unfinishedHosts(h.run), ['h0']);
+});
+
+test('a lost reply with a re-read that is neither the old nor the new settings is an unknown result', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE), sinfo(cfg({ upgrade_mode: 'safe' }), 'r3')], sets: [lost] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.match(h.run.steps[0].text, /Unknown result/);
+  assert.equal(f.sent.length, 1);
+});
+
+test('25. a reply that differs from the result fails the step with the difference', async () => {
+  const other = sinfo(cfg({ cache_clean: 'obsolete', locks: [{ package: 'zzz', version: '1', since: 'd' }] }), 'r2', ['zzz']);
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE)], sets: [other] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'failed');
+  assert.match(h.run.steps[0].text, /The host wrote something different\. Expected .*locks: a; it holds .*locks: zzz/);
+});
+
+test('a new lock the package manager does not hold fails the step', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(BEFORE)], sets: [sinfo(WRITTEN.managed, 'r2', [])] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'failed');
+  assert.match(h.run.steps[0].text, /does not hold: a/);
+});
+
+test('26. every undo record is saved before the first call to any host', async () => {
+  const f = settingsFake({ h0: GOOD, h1: GOOD, h2: GOOD });
+  const h = runSettingsRun([sitem('h0'), sitem('h1'), sitem('h2')], f, { maxParallel: 3 });
+  await h.done;
+  const firstCall = f.log.findIndex((l) => l.startsWith('call'));
+  assert.ok(firstCall > 0);
+  assert.ok(f.log[0].startsWith('save'));
+  assert.deepEqual(JSON.parse(f.log[0].slice(5)), [BEFORE, BEFORE, BEFORE]);
+  assert.ok(f.log.slice(0, firstCall).every((l) => l.startsWith('save')));
+});
+
+test('a server that needs no change is left alone: it is read, found equal, and never written', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(RESULT, 'r5')] } });
+  const h = runSettingsRun([sitem('h0')], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'ok');
+  assert.match(h.run.steps[0].text, /nothing was written/);
+  assert.equal(f.sent.length, 0);
+});
+
+test('an unreachable server is skipped (not failed) with a "Not started" reason; a read-only one fails', async () => {
+  const f = settingsFake({ h0: { reads: [lost] }, h1: { reads: [{ ...sinfo(BEFORE), writable: false, note: 'not owned by the trusted account' }] } });
+  const h = runSettingsRun([sitem('h0'), sitem('h1')], f, { stopAfter: 0 });
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'skipped');
+  assert.match(h.run.steps[0].text, /^Not started/);
+  assert.equal(h.run.steps[1].state, 'failed');
+  assert.match(h.run.steps[1].text, /Read-only: not owned/);
+});
+
+test('no settings in the item means nothing is sent', async () => {
+  const f = settingsFake({});
+  await assert.rejects(makeWork('settings', f.env, clampSettings({}, 'settings'))({ host: 'h0', name: 'h0', ok: true, reason: '' }, ctlFor()), /nothing was changed/);
+  assert.equal(f.log.length, 0);
+});
+
+// ---- undo: the same runner with the previous settings as the result ----
+
+/** What the undo of RESULT looks like: the host must still hold RESULT; the result is BEFORE. */
+const uitem = (host: string, over: Partial<SettingsMeta> = {}) => sitem(host, { before: RESULT, result: BEFORE, holds: RESULT, ...over });
+const NOW = sinfo(cfg({ cache_clean: 'obsolete', locks: [{ package: 'a', version: '1.0', since: '2026-12-06' }] }), 'r2', ['a']);
+const UNDONE = sinfo(BEFORE, 'r3');
+
+test('27. an undo whose revision still equals revision_after makes one write with that revision', async () => {
+  const f = settingsFake({ h0: { reads: [NOW], sets: [UNDONE] } });
+  const h = runSettingsRun([uitem('h0', { expectRevision: 'r2' })], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'ok');
+  assert.match(h.run.steps[0].text, /^Restored/);
+  assert.deepEqual(f.sent.map((s) => [s.revision, s.settings]), [['r2', BEFORE]]);
+  assert.equal(h.run.steps[0].undo?.revision_after, 'r3', 'an undo is itself undoable');
+});
+
+test('28. an undo on a server whose settings changed since is reported as moved on, and no write is made', async () => {
+  const f = settingsFake({ h0: { reads: [sinfo(cfg({ cache_clean: 'obsolete', locks: [{ package: 'a' }, { package: 'q' }] }), 'r2', ['a', 'q'])], sets: [UNDONE] } });
+  const h = runSettingsRun([uitem('h0', { expectRevision: 'r2' })], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'skipped');
+  assert.match(h.run.steps[0].text, /^Moved on/);
+  assert.equal(f.sent.length, 0);
+  assert.deepEqual(unfinishedHosts(h.run), [], 'retrying would not help; the person decides');
+});
+
+test('29. an undo where only the file changed elsewhere writes only when the person allowed it, with a fresh revision', async () => {
+  const drifted = sinfo(NOW.managed, 'r7', ['a']);
+  const off = settingsFake({ h0: { reads: [drifted], sets: [UNDONE] } });
+  const a = runSettingsRun([uitem('h0', { expectRevision: 'r2' })], off);
+  await a.done;
+  assert.equal(a.run.steps[0].state, 'failed');
+  assert.match(a.run.steps[0].text, /Changed since you looked at it/);
+  assert.equal(off.sent.length, 0);
+  const on = settingsFake({ h0: { reads: [drifted], sets: [UNDONE] } });
+  const b = runSettingsRun([uitem('h0', { expectRevision: 'r2', fileMayChange: true })], on);
+  await b.done;
+  assert.equal(b.run.steps[0].state, 'ok');
+  assert.deepEqual(on.sent.map((s) => s.revision), ['r7']);
+});
+
+test('30. an undo that restores a removed lock sends it without version or date and says it is re-locked at the installed version', async () => {
+  // The copy (make identical) had released c; the host now holds the copy's result, which has no c.
+  const copyResult = cfg({ locks: [{ package: 'a' }] });
+  const nowHeld = sinfo(cfg({ locks: [{ package: 'a', version: '1.0', since: 'd' }] }), 'r2', ['a']);
+  const restored = sinfo(cfg({ locks: [{ package: 'a', version: '1.0', since: 'd' }, { package: 'c', version: '3.1', since: '2026-12-07' }] }), 'r3', ['a', 'c']);
+  const f = settingsFake({ h0: { reads: [nowHeld], sets: [restored] } });
+  const result = cfg({ locks: [{ package: 'a', version: '1.0', since: 'd' }, { package: 'c' }] });
+  const h = runSettingsRun([sitem('h0', { expectRevision: 'r2', before: copyResult, result, holds: copyResult })], f);
+  await h.done;
+  assert.equal(h.run.steps[0].state, 'ok');
+  assert.equal(f.sent[0].settings.locks.find((l) => l.package === 'c')?.version, undefined);
+  assert.equal(f.sent[0].settings.locks.find((l) => l.package === 'c')?.since, undefined);
+  assert.match(h.run.steps[0].text, /Re-locked at the version installed now, not the recorded one: c/);
+});
+
+test('a settings run keeps its source and the run it undoes, and nothing else about either', () => {
+  const run = newRun('settings', 'Copy update settings', [sitem('h0')], clampSettings({}, 'settings'), 5_000, 's9', { source: 'builder', undoOf: 's1' });
+  assert.equal(run.source, 'builder');
+  assert.equal(run.undoOf, 's1');
+  assert.equal(run.title, 'Copy update settings', 'the title never names a server: an OS notification shows it');
+  const plain = newRun('updates', 'Install updates', items(1), settings(1, 0), 5_000, 'u1');
+  assert.ok(!('source' in plain) && !('undoOf' in plain) && plain.steps.every((s) => !('undo' in s)));
+});
+
+test('run limits are whole numbers in range; an empty or fractional field is refused, not coerced', () => {
+  const ok = { maxParallel: 2, stopAfter: 0, canary: 1 };
+  assert.equal(limitsProblem(ok), '');
+  assert.equal(limitsProblem({ ...ok, backMinutes: 15 }), '');
+  for (const bad of [null, undefined, Number.NaN, 1.5, 0, 9, '2']) assert.notEqual(limitsProblem({ ...ok, maxParallel: bad }), '', String(bad));
+  assert.notEqual(limitsProblem({ ...ok, stopAfter: 51 }), '');
+  assert.notEqual(limitsProblem({ ...ok, canary: 4 }), '');
+  assert.notEqual(limitsProblem({ ...ok, backMinutes: 0 }), '');
+  assert.notEqual(limitsProblem({ ...ok, backMinutes: null }), '', 'a cleared field is not "use the default"');
+});
+
+test('every step state has a symbol and a word, so status is never colour alone', () => {
+  const states = ['queued', 'starting', 'running', 'waiting', 'ok', 'failed', 'skipped', 'unknown'] as const;
+  assert.deepEqual(Object.keys(STEP_MARK).sort(), [...states].sort());
+  assert.deepEqual(Object.keys(STEP_WORD).sort(), [...states].sort());
+  for (const k of states) assert.ok(STEP_MARK[k].length > 0 && STEP_WORD[k].length > 0, k);
 });

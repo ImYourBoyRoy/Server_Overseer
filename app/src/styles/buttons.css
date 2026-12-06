@@ -1,0 +1,144 @@
+/* Buttons. Markup: <button class="btn">, plus at most one tone (btn-secondary, btn-danger, btn-warn) and a size (btn-sm). */
+.btn {
+  padding: 0.42rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.btn-quiet {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn-quiet:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.btn-danger {
+  background: var(--down);
+  border-color: var(--down);
+  color: var(--on-down);
+}
+/* An outlined destructive button: neutral until pointed at. */
+.btn-secondary.btn-danger {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn-secondary.btn-danger:hover:not(:disabled) {
+  border-color: var(--down);
+  color: var(--down);
+}
+.btn-warn {
+  background: var(--restart);
+  border-color: var(--restart);
+  color: var(--on-warn);
+}
+.btn-sm {
+  padding: 0.25rem 0.65rem;
+  font-size: var(--fs-sm);
+}
+.btn-mini {
+  padding: 0.1rem 0.5rem;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-xs);
+}
+
+/* A button that reads as a link. */
+.btn-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  text-align: left;
+}
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+/* A rounded filter or choice button. */
+.chip-btn {
+  padding: 0.15rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.chip-btn[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: var(--fw-medium);
+}
+.chip-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A row of buttons. */
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-top: var(--sp-5);
+}
+.btn-row.end {
+  justify-content: flex-end;
+}
+
+/* Two or three small buttons joined in one rounded outline (copy / open). .is-primary marks the main one. */
+.split-chip {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.split-chip.tone-ok {
+  border-color: var(--tone);
+}
+.split-chip > button {
+  border: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0.15rem 0.55rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-xs);
+}
+.split-chip > .mono {
+  font-family: var(--mono);
+}
+.split-chip > .is-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: var(--fw-medium);
+}
+.split-chip > button:disabled {
+  cursor: default;
+}

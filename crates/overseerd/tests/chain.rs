@@ -11,10 +11,10 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
-const ENGINE: &str = include_str!("../../overseer-exec/tests/fixtures/fake-engine.sh");
 const APT: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("../../overseer-exec/tests/fixtures/fake-dpkg.sh");
+const APT_MARK: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("../../overseer-exec/tests/fixtures/fake-ps.sh");
 const WHO: &str = include_str!("../../overseer-exec/tests/fixtures/fake-who.sh");
 const VIRSH: &str = include_str!("../../overseer-exec/tests/fixtures/fake-virsh.sh");
@@ -58,10 +58,11 @@ async fn rig(opts: Opts) -> Rig {
     let ecfg = ExecConfig {
         socket: dir.path().join("exec").join("exec.sock"),
         state_dir: dir.path().join("state"),
-        engine: script(dir.path(), "fake-engine.sh", ENGINE),
         apt_get: script(dir.path(), "fake-apt.sh", APT),
         systemctl: script(dir.path(), "fake-systemctl.sh", SYSTEMCTL),
         dpkg: script(dir.path(), "fake-dpkg.sh", DPKG),
+        apt_mark: script(dir.path(), "fake-apt-mark.sh", APT_MARK),
+        policy_file: dir.path().join("policy.conf"),
         ps: script(dir.path(), "fake-ps.sh", PS),
         who: script(dir.path(), "fake-who.sh", WHO),
         virsh: script(dir.path(), "fake-virsh.sh", VIRSH),
@@ -77,13 +78,21 @@ async fn rig(opts: Opts) -> Rig {
         unit_dir: dir.path().join("units"),
         allowed_uids: if opts.exec_allows_me { vec![me()] } else { vec![me() + 1] },
         socket_gid: None,
+        account_record: dir.path().join("install.json"),
+        account: overseer_exec::AccountConfig::production(),
         grace: Duration::from_secs(30),
         probe_timeout: Duration::from_secs(20),
+        zoneinfo_dir: dir.path().join("no-zoneinfo"),
+        host_zone: Some("America/Chicago".into()),
+        settings_limits: overseer_exec::SettingsLimits::production(),
     };
     let exec_socket = ecfg.socket.clone();
     if opts.exec_up {
         let listener = overseer_exec::bind(&ecfg).unwrap();
-        let exec = Executor::new(ecfg).unwrap();
+        let fixture = overseer_engine::testing::FixtureHost::new(dir.path().join("fake.conf"));
+        let native = overseer_engine::Engine::with_executor(std::sync::Arc::new(fixture), overseer_engine::policy::SYSTEM_POLICY)
+            .with_run_paths(dir.path().join("run.lock"), Some(dir.path().join("run-logs")));
+        let exec = Executor::with_engine(ecfg, native).unwrap();
         tokio::spawn(overseer_exec::serve(exec, listener));
     }
     let audit = if opts.audit_dir_exists { dir.path().join("audit.jsonl") } else { dir.path().join("missing").join("audit.jsonl") };
@@ -91,8 +100,10 @@ async fn rig(opts: Opts) -> Rig {
         socket: dir.path().join("d").join("overseerd.sock"),
         exec_socket,
         audit_log: audit.clone(),
-        client_group: None,
+        client_groups: vec![],
         extra_uids: if opts.daemon_allows_me { vec![me()] } else { vec![] },
+        access_file: None,
+        access_owner: 0,
         max_connections: 8,
         exec_timeout: Duration::from_secs(30),
     };
@@ -130,8 +141,11 @@ async fn an_update_runs_end_to_end_under_the_callers_real_identity() {
     let r = rig(Opts::default()).await;
     let mut c = client(&r.socket).await;
     let Reply::Status { status } = c.call(Operation::Status {}).await.unwrap() else { panic!() };
-    assert_eq!(status.engine.as_deref(), Some("update-clean 3.0.0a1-fake"));
-    let Reply::Accepted { job_id } = c.call(Operation::Apply { scope: ApplyScope::All {} }).await.unwrap() else { panic!() };
+    assert!(!status.daemon_version.is_empty() && !status.held);
+    let Reply::Accepted { job_id } = c.call(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await.unwrap()
+    else {
+        panic!()
+    };
     let rec = finished(&mut c, &job_id).await;
     assert_eq!(rec.state, JobState::Ok);
     let expected = nix::unistd::User::from_uid(nix::unistd::getuid()).unwrap().unwrap().name;
@@ -143,11 +157,19 @@ async fn every_state_changing_request_is_audited_before_and_after_and_reads_are_
     let r = rig(Opts::default()).await;
     let mut c = client(&r.socket).await;
     c.call(Operation::Status {}).await.unwrap();
-    c.call(Operation::Plan {}).await.unwrap();
+    c.call(Operation::Plan { options: Default::default() }).await.unwrap();
     assert!(audit_lines(&r).is_empty(), "read-only operations are not audited");
-    let Reply::Accepted { job_id } = c.call(Operation::Apply { scope: ApplyScope::All {} }).await.unwrap() else { panic!() };
+    let Reply::Accepted { job_id } = c.call(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await.unwrap()
+    else {
+        panic!()
+    };
     finished(&mut c, &job_id).await;
-    let _ = c.call(Operation::Apply { scope: ApplyScope::Packages { names: vec![PackageName::new("openssh-server").unwrap()] } }).await;
+    let _ = c
+        .call(Operation::Apply {
+            scope: ApplyScope::Packages { names: vec![PackageName::new("openssh-server").unwrap()] },
+            options: Default::default(),
+        })
+        .await;
     let lines = audit_lines(&r);
     let outcomes: Vec<(&str, &str)> = lines.iter().map(|l| (l["op"].as_str().unwrap(), l["outcome"].as_str().unwrap())).collect();
     assert_eq!(
@@ -167,7 +189,7 @@ async fn if_the_audit_log_cannot_be_written_nothing_that_changes_state_happens()
     let r = rig(Opts { audit_dir_exists: false, ..Opts::default() }).await;
     let mut c = client(&r.socket).await;
     assert!(c.call(Operation::Status {}).await.is_ok(), "reads still work");
-    match c.call(Operation::Apply { scope: ApplyScope::All {} }).await {
+    match c.call(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await {
         Err(CallError::Remote { code: ErrorCode::Unavailable, message }) => assert!(message.contains("audit log"), "{message}"),
         other => panic!("{other:?}"),
     }

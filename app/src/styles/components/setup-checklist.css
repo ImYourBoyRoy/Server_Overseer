@@ -1,0 +1,49 @@
+/* SetupChecklist.svelte: styles (class prefix `setup-`). */
+.setup {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.setup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.setup-h3 {
+  margin: 0 0 0.4rem;
+  font-size: var(--fs-ml);
+}
+.setup-ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.setup-li {
+  display: grid;
+  grid-template-columns: 1.4rem minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--border);
+}
+.setup-li:first-child {
+  border-top: 0;
+}
+.setup-mark {
+  text-align: center;
+  font-weight: var(--fw-bold);
+  color: var(--accent);
+}
+li.setup-done .setup-mark {
+  color: var(--ok);
+}
+li.setup-done .setup-title {
+  color: var(--muted);
+}
+.setup-p {
+  margin: 0;
+}
+.setup-title {
+  font-weight: var(--fw-medium);
+}

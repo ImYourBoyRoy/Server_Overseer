@@ -46,12 +46,31 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// Which account the daemon runs as. There is no default: the person chooses, and a request without a choice does not
+/// parse. Overseer never creates an account unless this says `create`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AccountChoice {
+    /// Run as an account that already exists (the one the app signs in with, or another). Nothing about it changes.
+    Existing { user: String },
+    /// Create a dedicated system account and group with this name (the installer's default name is `overseer`).
+    Create { name: String },
+    /// An update of an install that already has an account: the host's own install record decides, nothing is chosen
+    /// here. On a host with no record the installer stops and asks for a choice instead of picking one.
+    Keep,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct InstallOptions {
-    /// Install the bundled update-clean 3.x engine (the previous one is kept as a backup).
-    pub install_engine: bool,
+    pub account: AccountChoice,
     /// Install the fleet policy if the host has none.
     pub install_policy: bool,
+    /// Further people (besides the account the app signs in with, which is always allowed) who may call the daemon.
+    #[serde(default)]
+    pub allow_users: Vec<String>,
+    /// Groups whose members may call the daemon. No group is created or changed for this.
+    #[serde(default)]
+    pub allow_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,9 +118,19 @@ pub fn locate_bundle() -> Result<PathBuf, String> {
 }
 
 fn is_bundle(p: &Path) -> bool {
-    ["install.sh", "uninstall.sh", "SHA256SUMS", "overseer-exec", "overseerd", "overseer", "engine/update-clean", "policy/fleet.policy"]
-        .iter()
-        .all(|f| p.join(f).is_file())
+    [
+        "install.sh",
+        "uninstall.sh",
+        "SHA256SUMS",
+        "overseer-exec",
+        "overseerd",
+        "overseer",
+        "overseerd.service.in",
+        "overseer-exec.service.in",
+        "policy/fleet.policy",
+    ]
+    .iter()
+    .all(|f| p.join(f).is_file())
 }
 
 /// The bundle to install, after its checksums and (when a release key is pinned) its signature have been checked.
@@ -138,14 +167,50 @@ pub fn bundle_info() -> Result<BundleInfo, String> {
     Ok(BundleInfo { version, path: p.display().to_string(), signature })
 }
 
-/// The sudo command that installs the staged bundle. The only variable part is a validated user name.
-pub fn remote_install_command(user: &str, opts: InstallOptions) -> Result<String, String> {
-    if !valid_user(user) {
+/// An account or group name the installer will accept: the app checks it first so a bad name never reaches a shell.
+fn valid_account_name(s: &str) -> bool {
+    valid_user(s) && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
+/// The sudo command that installs the staged bundle. The variable parts are names that have passed `valid_account_name`.
+/// `sign_in_user` (the account the app connects as) is always allowed to call the daemon, or the app could not use it.
+pub fn remote_install_command(sign_in_user: &str, opts: &InstallOptions) -> Result<String, String> {
+    if !valid_user(sign_in_user) {
         return Err("unusable user name".into());
     }
-    let mut cmd = format!("sudo -S -p '' bash \"{STAGE_DIR}/install.sh\" --admin {user}");
-    if opts.install_engine {
-        cmd.push_str(" --install-engine");
+    let mut cmd = format!("sudo -S -p '' bash \"{STAGE_DIR}/install.sh\"");
+    match &opts.account {
+        AccountChoice::Keep => {}
+        AccountChoice::Existing { user } => {
+            if !valid_account_name(user) {
+                return Err("unusable account name".into());
+            }
+            cmd.push_str(&format!(" --run-as {user}"));
+        }
+        AccountChoice::Create { name } => {
+            if !valid_account_name(name) {
+                return Err("unusable account name".into());
+            }
+            cmd.push_str(&format!(" --create-account {name}"));
+        }
+    }
+    let mut users = vec![sign_in_user.to_string()];
+    for u in &opts.allow_users {
+        if !valid_account_name(u) {
+            return Err(format!("unusable user name {u:?}"));
+        }
+        if !users.contains(u) {
+            users.push(u.clone());
+        }
+    }
+    for u in &users {
+        cmd.push_str(&format!(" --allow-user {u}"));
+    }
+    for g in &opts.allow_groups {
+        if !valid_account_name(g) {
+            return Err(format!("unusable group name {g:?}"));
+        }
+        cmd.push_str(&format!(" --allow-group {g}"));
     }
     if opts.install_policy {
         cmd.push_str(" --install-policy");
@@ -153,8 +218,18 @@ pub fn remote_install_command(user: &str, opts: InstallOptions) -> Result<String
     Ok(cmd)
 }
 
-pub fn remote_uninstall_command(purge: bool) -> String {
-    format!("sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh{}", if purge { " --purge" } else { "" })
+/// `remove_account` also removes the service account and group, but only if Overseer created them and nothing else uses
+/// them; the host's uninstaller decides that and the app only asks. It implies `--purge` and answers the host's own
+/// confirmation (`--yes`), because the person confirmed in the app first.
+pub fn remote_uninstall_command(purge: bool, remove_account: bool) -> String {
+    let mut cmd = String::from("sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh");
+    if purge && !remove_account {
+        cmd.push_str(" --purge");
+    }
+    if remove_account {
+        cmd.push_str(" --remove-account --yes");
+    }
+    cmd
 }
 
 #[derive(Clone)]
@@ -299,7 +374,7 @@ pub async fn install_on(
     host_user: &str,
     route: &Route,
     bundle: &Path,
-    opts: InstallOptions,
+    opts: &InstallOptions,
     secret: Arc<Secret>,
     sink: Sink,
 ) -> Result<(), String> {
@@ -358,14 +433,28 @@ pub async fn install_on(
     Ok(())
 }
 
-pub async fn uninstall_on(host_user: &str, route: &Route, purge: bool, secret: Arc<Secret>, sink: Sink) -> Result<(), String> {
+pub async fn uninstall_on(
+    host_user: &str,
+    route: &Route,
+    purge: bool,
+    remove_account: bool,
+    secret: Arc<Secret>,
+    sink: Sink,
+) -> Result<(), String> {
     if secret.is_empty() {
         return Err("Enter the sudo password for the account the app signs in with.".into());
     }
     require_sudo(host_user, route, &secret, &sink).await?;
     sink("Removing the daemon…".into());
     let line = secret.stdin_line();
-    let code = remote(host_user, route, &remote_uninstall_command(purge), Some(&line), Some(secret.clone()), &sink, LIMIT_INSTALL).await?;
+    let code =
+        remote(host_user, route, &remote_uninstall_command(purge, remove_account), Some(&line), Some(secret.clone()), &sink, LIMIT_INSTALL)
+            .await?;
+    // Exit 3: everything else was removed, but the account was kept because something else uses it or Overseer did not create it.
+    if code == 3 {
+        sink("Removed, except the service account, which was kept (the reason is in the log above).".into());
+        return Ok(());
+    }
     if code != 0 {
         return Err(format!("The uninstaller exited {code}. See the log above."));
     }
@@ -393,6 +482,7 @@ case "$CMD" in
     if [ "$(cat "$DIR/calls/$N.stdin")" = "$(cat "$DIR/password")" ]; then exit 0; fi
     echo "Sorry, try again." >&2; exit 1 ;;
   *"sudo -S -p '' bash"*)
+    if [ -f "$DIR/exit3" ]; then case "$CMD" in *uninstall.sh*) echo "account kept: something else uses it"; exit 3 ;; esac; fi
     echo "== verifying the bundle"; echo "checksums OK"
     [ -f "$DIR/echo-password" ] && echo "debug: password was $(cat "$DIR/password")"
     echo "Installed."; exit 0 ;;
@@ -425,7 +515,8 @@ exit 0
             "overseer-exec",
             "overseerd",
             "overseer",
-            "engine/update-clean",
+            "overseerd.service.in",
+            "overseer-exec.service.in",
             "policy/fleet.policy",
         ] {
             let p = bundle.path().join(f);
@@ -456,7 +547,7 @@ exit 0
     }
 
     #[allow(clippy::await_holding_lock)] // the guard serialises tests that set a process-wide variable
-    async fn run_install(r: &Rig, password: &str, opts: InstallOptions) -> (Result<(), String>, Vec<String>) {
+    async fn run_install(r: &Rig, password: &str, opts: &InstallOptions) -> (Result<(), String>, Vec<String>) {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: serialised by ENV in this module.
         unsafe { std::env::set_var("OVERSEER_SSH", r.dir.path().join("fake-ssh")) };
@@ -467,12 +558,19 @@ exit 0
         (res, l)
     }
 
-    const OPTS: InstallOptions = InstallOptions { install_engine: true, install_policy: true };
+    fn opts() -> InstallOptions {
+        InstallOptions {
+            account: AccountChoice::Create { name: "overseer".into() },
+            install_policy: true,
+            allow_users: vec![],
+            allow_groups: vec![],
+        }
+    }
 
     #[tokio::test]
     async fn the_password_goes_only_to_the_two_sudo_calls_and_never_to_a_command_line_or_the_file_copy() {
         let r = rig();
-        let (res, log) = run_install(&r, PASSWORD, OPTS).await;
+        let (res, log) = run_install(&r, PASSWORD, &opts()).await;
         assert!(res.is_ok(), "{res:?} {log:?}");
         let all = calls(&r);
         assert!(!all.is_empty());
@@ -491,7 +589,7 @@ exit 0
     #[tokio::test]
     async fn the_steps_happen_in_the_safe_order() {
         let r = rig();
-        let (res, _) = run_install(&r, PASSWORD, OPTS).await;
+        let (res, _) = run_install(&r, PASSWORD, &opts()).await;
         res.unwrap();
         let order: Vec<&str> = calls(&r)
             .iter()
@@ -531,7 +629,7 @@ exit 0
     #[tokio::test]
     async fn a_wrong_password_stops_everything_before_any_file_is_copied() {
         let r = rig();
-        let (res, _) = run_install(&r, "wrong", OPTS).await;
+        let (res, _) = run_install(&r, "wrong", &opts()).await;
         assert!(res.unwrap_err().contains("did not accept that password"));
         let all = calls(&r);
         assert!(
@@ -544,7 +642,7 @@ exit 0
     async fn a_password_echoed_back_by_the_host_is_scrubbed_from_what_the_window_shows() {
         let r = rig();
         std::fs::write(r.dir.path().join("echo-password"), "1").unwrap();
-        let (res, log) = run_install(&r, PASSWORD, OPTS).await;
+        let (res, log) = run_install(&r, PASSWORD, &opts()).await;
         res.unwrap();
         assert!(log.iter().any(|l| l.contains("debug: password was ********")), "{log:?}");
         assert!(!log.iter().any(|l| l.contains(PASSWORD)));
@@ -554,32 +652,74 @@ exit 0
     async fn an_unsupported_host_or_a_corrupt_copy_is_refused_before_the_installer_runs() {
         let r = rig();
         std::fs::write(r.dir.path().join("arch"), "aarch64").unwrap();
-        let (res, _) = run_install(&r, PASSWORD, OPTS).await;
+        let (res, _) = run_install(&r, PASSWORD, &opts()).await;
         assert!(res.unwrap_err().contains("x86_64 only"));
         assert!(!calls(&r).iter().any(|(a, _)| a.contains("sudo")), "no sudo before the architecture is known to be supported");
 
         let r = rig();
         std::fs::write(r.dir.path().join("bad-checksum"), "1").unwrap();
-        let (res, _) = run_install(&r, PASSWORD, OPTS).await;
+        let (res, _) = run_install(&r, PASSWORD, &opts()).await;
         assert!(res.unwrap_err().contains("failed its checksum"));
         assert!(!calls(&r).iter().any(|(a, _)| a.contains("sudo -S -p '' bash")), "the installer must not run on a corrupt copy");
     }
 
     #[test]
-    fn remote_commands_are_constants_plus_a_validated_user() {
+    fn remote_commands_are_constants_plus_validated_names() {
+        let base = "sudo -S -p '' bash \"$HOME/.overseer-install/install.sh\"";
         assert_eq!(
-            remote_install_command("alice", OPTS).unwrap(),
-            "sudo -S -p '' bash \"$HOME/.overseer-install/install.sh\" --admin alice --install-engine --install-policy"
+            remote_install_command("alice", &opts()).unwrap(),
+            format!("{base} --create-account overseer --allow-user alice --install-policy")
         );
+        let existing = InstallOptions {
+            account: AccountChoice::Existing { user: "svc-build".into() },
+            install_policy: false,
+            allow_users: vec!["bob".into(), "alice".into()],
+            allow_groups: vec!["ops".into()],
+        };
         assert_eq!(
-            remote_install_command("alice", InstallOptions { install_engine: false, install_policy: false }).unwrap(),
-            "sudo -S -p '' bash \"$HOME/.overseer-install/install.sh\" --admin alice"
+            remote_install_command("alice", &existing).unwrap(),
+            format!("{base} --run-as svc-build --allow-user alice --allow-user bob --allow-group ops"),
+            "the sign-in account is always allowed, once"
         );
-        for bad in ["", "a b", "a;rm -rf /", "$(id)", "-x", "a'b", "a\"b", "a`b`"] {
-            assert!(remote_install_command(bad, OPTS).is_err(), "{bad:?}");
+        for bad in ["", "a b", "a;rm -rf /", "$(id)", "-x", "a'b", "a\"b", "a`b`", "1abc"] {
+            let mut o = opts();
+            o.account = AccountChoice::Create { name: bad.into() };
+            assert!(remote_install_command("alice", &o).is_err(), "create {bad:?}");
+            o.account = AccountChoice::Existing { user: bad.into() };
+            assert!(remote_install_command("alice", &o).is_err(), "existing {bad:?}");
+            let mut o = opts();
+            o.allow_users = vec![bad.into()];
+            assert!(remote_install_command("alice", &o).is_err(), "allow user {bad:?}");
+            let mut o = opts();
+            o.allow_groups = vec![bad.into()];
+            assert!(remote_install_command("alice", &o).is_err(), "allow group {bad:?}");
         }
-        assert_eq!(remote_uninstall_command(false), "sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh");
-        assert_eq!(remote_uninstall_command(true), "sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh --purge");
+        assert!(remote_install_command("a b", &opts()).is_err());
+        assert!(!remote_install_command("alice", &opts()).unwrap().contains("update-clean"), "no engine option exists any more");
+        assert_eq!(remote_uninstall_command(false, false), "sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh");
+        assert_eq!(remote_uninstall_command(true, false), "sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh --purge");
+        assert_eq!(
+            remote_uninstall_command(false, true),
+            "sudo -S -p '' bash /usr/local/lib/overseer/uninstall.sh --remove-account --yes",
+            "removing the account implies purging; the host decides whether it may"
+        );
+    }
+
+    #[test]
+    fn an_install_request_without_an_account_choice_does_not_parse() {
+        assert!(serde_json::from_str::<InstallOptions>(r#"{"install_policy":true}"#).is_err());
+        let o: InstallOptions = serde_json::from_str(r#"{"account":{"mode":"create","name":"overseer"},"install_policy":false}"#).unwrap();
+        assert_eq!(o.account, AccountChoice::Create { name: "overseer".into() });
+        let o: InstallOptions =
+            serde_json::from_str(r#"{"account":{"mode":"existing","user":"alice"},"install_policy":false,"allow_groups":["ops"]}"#)
+                .unwrap();
+        assert_eq!((o.account, o.allow_groups), (AccountChoice::Existing { user: "alice".into() }, vec!["ops".to_string()]));
+        assert!(serde_json::from_str::<InstallOptions>(r#"{"account":{"mode":"default"},"install_policy":false}"#).is_err());
+        let o: InstallOptions = serde_json::from_str(r#"{"account":{"mode":"keep"},"install_policy":false}"#).unwrap();
+        assert_eq!(
+            remote_install_command("alice", &o).unwrap(),
+            "sudo -S -p '' bash \"$HOME/.overseer-install/install.sh\" --allow-user alice"
+        );
     }
 
     #[tokio::test]
@@ -589,13 +729,29 @@ exit 0
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { std::env::set_var("OVERSEER_SSH", r.dir.path().join("fake-ssh")) };
         let (sink, _) = collect();
-        let bad = uninstall_on("alice", &route(), false, Arc::new(Secret::new("nope".into())), sink.clone()).await;
+        let bad = uninstall_on("alice", &route(), false, false, Arc::new(Secret::new("nope".into())), sink.clone()).await;
         assert!(bad.is_err());
         assert!(!calls(&r).iter().any(|(a, _)| a.contains("uninstall.sh")), "no uninstall after a wrong password");
-        uninstall_on("alice", &route(), true, Arc::new(Secret::new(PASSWORD.into())), sink).await.unwrap();
+        uninstall_on("alice", &route(), true, false, Arc::new(Secret::new(PASSWORD.into())), sink).await.unwrap();
         unsafe { std::env::remove_var("OVERSEER_SSH") };
         assert!(calls(&r).iter().any(|(a, s)| a.contains("uninstall.sh") && a.contains("--purge") && s == &format!("{PASSWORD}\n")));
         assert!(!calls(&r).iter().any(|(a, _)| a.contains(PASSWORD)));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // serialises tests that set a process-wide variable
+    async fn a_kept_account_is_reported_not_treated_as_a_failure() {
+        let r = rig();
+        std::fs::write(r.dir.path().join("exit3"), "1").unwrap();
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("OVERSEER_SSH", r.dir.path().join("fake-ssh")) };
+        let (sink, lines) = collect();
+        let res = uninstall_on("alice", &route(), true, true, Arc::new(Secret::new(PASSWORD.into())), sink).await;
+        unsafe { std::env::remove_var("OVERSEER_SSH") };
+        res.unwrap();
+        let log = lines.lock().unwrap().join("\n");
+        assert!(log.contains("except the service account, which was kept"), "{log}");
+        assert!(calls(&r).iter().any(|(a, _)| a.contains("--remove-account --yes")));
     }
 
     #[test]
@@ -610,7 +766,7 @@ exit 0
     fn a_directory_is_only_a_bundle_if_it_has_everything() {
         let r = rig();
         assert!(is_bundle(r.bundle.path()));
-        std::fs::remove_file(r.bundle.path().join("engine/update-clean")).unwrap();
+        std::fs::remove_file(r.bundle.path().join("overseerd.service.in")).unwrap();
         assert!(!is_bundle(r.bundle.path()));
     }
 }

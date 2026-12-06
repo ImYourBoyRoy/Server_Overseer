@@ -1,11 +1,29 @@
 #!/bin/sh
 # A stand-in for systemctl: records every call, and answers show, cat and daemon-reload from files in
-# the test's own directory. fake.conf can set RELOAD_FAIL=1, IGNORE_DROPIN=1 or MISSING=<unit>.
+# the test's own directory. fake.conf can set OVERSEERD_DOWN=1, RELOAD_FAIL=1, IGNORE_DROPIN=1, MISSING=<unit>,
+# REBOOT_FAIL=1 (`reboot` exits 1), FAIL_RESTART=<unit> (`try-restart` of it exits 1), BREAK_AFTER=<unit> (after a `try-restart`
+# of it, `is-active` reports it as failed) or INACTIVE=<unit> (`is-active` reports it as failed).
 DIR=$(dirname "$0")
 CONF="$DIR/fake.conf"
 echo "systemctl $*" >> "$DIR/calls.log"
 verb=$1
 case "$verb" in
+  is-active)
+    if grep -q '^OVERSEERD_DOWN=1' "$CONF" 2>/dev/null; then exit 3; fi
+    rc=0
+    for u in "$@"; do
+      case "$u" in is-active|-*) continue ;; esac
+      if grep -q "^INACTIVE=$u\$" "$CONF" 2>/dev/null; then echo failed; rc=3; else echo active; fi
+    done
+    exit $rc ;;
+  try-restart)
+    for a in "$@"; do unit=$a; done
+    if grep -q "^FAIL_RESTART=$unit\$" "$CONF" 2>/dev/null; then echo "Job for $unit failed" >&2; exit 1; fi
+    if grep -q "^BREAK_AFTER=$unit\$" "$CONF" 2>/dev/null; then echo "INACTIVE=$unit" >> "$CONF"; fi
+    exit 0 ;;
+  reboot)
+    if grep -q '^REBOOT_FAIL=1' "$CONF" 2>/dev/null; then echo "Failed to reboot" >&2; exit 1; fi
+    exit 0 ;;
   daemon-reload)
     if grep -q '^RELOAD_FAIL=1' "$CONF" 2>/dev/null; then echo "Failed to reload daemon" >&2; exit 1; fi
     exit 0 ;;

@@ -1,0 +1,235 @@
+/* RulesTab.svelte: styles (class prefix `rules-`). */
+.rules-frame {
+  container-type: inline-size;
+}
+.rules-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  max-width: 78rem;
+}
+.rules-cols {
+  display: grid;
+  gap: 1.2rem;
+  align-items: start;
+}
+.rules-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+}
+@container (min-width: 56rem) {
+  .rules-cols:not(.rules-single) {
+    grid-template-columns: minmax(0, 1.5fr) minmax(19rem, 1fr);
+  }
+}
+.rules-h3 {
+  margin: 0 0 0.35rem;
+  font-size: var(--fs-ml);
+}
+.rules-p {
+  margin: 0.3rem 0;
+}
+.rules-slim {
+  padding: 0.6rem 1rem;
+  background: var(--surface-2);
+}
+.rules-slim h3 {
+  margin: 0;
+  color: var(--restart);
+}
+.rules-banner {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.7rem 0.95rem;
+}
+.rules-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.rules-stage {
+  display: grid;
+  grid-template-columns: 1.7rem minmax(0, 1fr);
+  gap: 0.7rem;
+  align-items: start;
+}
+.rules-num {
+  display: grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  margin-top: 0.7rem;
+}
+.rules-stage.rules-reboot .rules-num {
+  background: var(--restart-bg);
+  color: var(--restart);
+  margin-top: 0.45rem;
+}
+.rules-sect-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+.rules-sect-head h3 {
+  margin: 0;
+}
+.rules-picker {
+  list-style: none;
+  margin: 0.6rem 0;
+  padding: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.rules-choice {
+  padding: 0.5rem 0.7rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-weight: 400;
+}
+.rules-choice:hover, .rules-choice:focus-visible {
+  background: var(--surface-2);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.rules-choice span {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.rules-tip {
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--restart);
+  border-radius: var(--radius);
+  background: var(--restart-bg);
+  font-size: var(--fs-md);
+}
+.rules-empty {
+  margin: 0.6rem 0 0;
+  padding: 0.7rem;
+}
+.rules-tasks {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.rules-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.rules-chips code {
+  padding: 0.1em 0.5em;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+}
+.rules-pre {
+  margin: 0.4rem 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  overflow-x: auto;
+}
+.rules-checks {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: var(--fs-md);
+}
+.rules-checks li {
+  color: var(--muted);
+}
+.rules-checks li.rules-ok {
+  color: var(--ok);
+}
+.rules-agent summary {
+  cursor: pointer;
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-ml);
+}
+.rules-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.rules-savebar {
+  position: sticky;
+  bottom: 0;
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.rules-review {
+  flex-basis: 100%;
+  font-size: var(--fs-md);
+}
+.rules-review summary {
+  cursor: pointer;
+  font-weight: var(--fw-medium);
+}
+.rules-review ul {
+  margin: 0.4rem 0 0.2rem;
+  padding-left: 1.2rem;
+  max-height: 9rem;
+  overflow-y: auto;
+}
+.rules-savebar.rules-on {
+  display: flex;
+}
+.rules-savebar p {
+  margin: 0;
+}
+.rules-spacer {
+  flex: 1;
+}
+.rules-unsaved {
+  font-weight: var(--fw-medium);
+}
+.rules-choice {
+  padding: 0.5rem 0.7rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-weight: 400;
+}
+.rules-banner.tone-warn {
+  border-style: solid;
+  border-color: var(--tone);
+  background: var(--tone-bg);
+}
+.rules-tip .muted {
+  color: var(--text);
+  opacity: 0.8;
+}

@@ -1,0 +1,40 @@
+/* Panel.svelte: a titled card with an optional count, hint and action area. */
+.panel {
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.panel-bare {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2) 0.9rem;
+  margin-bottom: var(--sp-3);
+}
+.panel-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.panel-count {
+  margin-left: 0.5rem;
+  font-size: var(--fs-xs);
+}
+.panel-hint {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.panel-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}

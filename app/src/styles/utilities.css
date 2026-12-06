@@ -1,0 +1,7 @@
+/* Single-purpose helpers. Keep this file short: anything with more than a couple of declarations belongs in a component. */
+.muted { color: var(--muted); }
+.small { font-size: var(--fs-xs); }
+.text-md { font-size: var(--fs-md); }
+.mono { font-family: var(--mono); }
+.fw-regular { font-weight: 400; }
+.m-0 { margin: 0; }

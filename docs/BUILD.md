@@ -54,6 +54,7 @@ The policy is the latest **stable** release of everything; pre-releases are not 
 | `ed25519-dalek` / `sha2` | 3.0.0 / 0.11.2 | newest majors compile unchanged |
 | `rustls` / `ring` | 0.23.46 / 0.17.14 | `rustls` 0.24 exists only as `0.24.0-dev`, so it is not used yet |
 | Tauri crates | `tauri` 2.13.0, `tauri-build` 2.8.0, `tauri-plugin-log` 2.10.2 | Tauri 3.0 exists only as alpha, not used |
+| `jiff` (time zones for schedule previews) | 1.1.0 (tzdata 2026f bundled; the host's own tz data is used first) | owner-approved 2026-12-06; also in the root executor. Check with `cargo info jiff`, then `cargo update -p jiff` (the app's lock file pins it separately: `cargo update -p jiff@<old> --precise <new>` there) |
 | Zig (via `pip install ziglang`) / `cargo-zigbuild` | 0.17.1 / 0.24.1 | |
 | `cargo-ndk` / Android NDK | 4.1.2 / r30 (30.0.16248370) | |
 | Android platform-tools | 37.0.3 | |

@@ -2,7 +2,7 @@
 # spike (spike/) are separate packages and are excluded here.
 [workspace]
 resolver = "3"
-members = ["crates/overseer-proto", "crates/overseer-exec", "crates/overseerd", "crates/overseer"]
+members = ["crates/overseer-proto", "crates/overseer-schedule", "crates/overseer-engine", "crates/overseer-exec", "crates/overseerd", "crates/overseer"]
 exclude = ["app/src-tauri", "spike", "reference"]
 
 [workspace.package]
@@ -13,6 +13,8 @@ publish = false
 
 [workspace.dependencies]
 overseer-proto = { path = "crates/overseer-proto" }
+overseer-engine = { path = "crates/overseer-engine" }
+overseer-schedule = { path = "crates/overseer-schedule" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -21,6 +23,9 @@ nix = { version = "0.32", features = ["user", "signal", "process", "fs"] }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 tempfile = "3.27"
+regex = "1.13"
+jiff-tzdb = "1.0"
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "perf-inline"] }
 
 [profile.release]
 opt-level = 3

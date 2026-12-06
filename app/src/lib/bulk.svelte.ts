@@ -3,7 +3,7 @@
 
 import { bulkPrefs, bulkSetExcluded, bulkSetLimits, daemonCall, historyClear, historyLoad, historySave, installDaemonSaved, onInstallProgress, settingsBackup } from './api.ts';
 import type { Handle, Item, Run, RunSettings } from './bulkrun.ts';
-import { clampSettings, DEFAULTS, execute, newRun, runSummary } from './bulkrun.ts';
+import { clampSettings, DEFAULTS, execute, messageOf, newRun, runSummary } from './bulkrun.ts';
 import { notify } from './notify.ts';
 import type { Env } from './bulkwork.ts';
 import { makeWork } from './bulkwork.ts';
@@ -11,8 +11,10 @@ import { viewFor } from './daemon.svelte.ts';
 import type { BulkKind } from './derive.ts';
 import type { BulkPrefs, HostStatus } from './types.ts';
 
-const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down' };
+const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down', settings: 'Copy update settings' };
 const POLL_MS = 4000;
+/** The backend keeps the newest 200 runs; the window shows no more than that either. */
+const HISTORY_CAP = 200;
 
 /** The window's real calls, in the shape the runner wants. */
 export function realEnv(probe: (id: string) => Promise<HostStatus>): Env {
@@ -33,6 +35,7 @@ export function realEnv(probe: (id: string) => Promise<HostStatus>): Env {
       return v ? { id: v.id, action: v.doc.restart.action, blockers: v.doc.restart.blockers.length } : null;
     },
     probe,
+    settingsApplied: (h, info) => viewFor(h).acceptSettings(info),
   };
 }
 
@@ -45,6 +48,8 @@ class BulkStore {
   prefs = $state<BulkPrefs>({ excluded: [], limits: {} });
   loaded = $state(false);
   problem = $state('');
+  /** Set while the history cannot be saved: a settings run cannot then be undone later, so it is shown, not swallowed. */
+  historyProblem = $state('');
   private handle: Handle | null = null;
   private unlisten: (() => void) | null = null;
 
@@ -105,11 +110,12 @@ class BulkStore {
     }
   }
 
-  start(kind: BulkKind, items: Item[], limits: Partial<RunSettings>, probe: (id: string) => Promise<HostStatus>): void {
+  /** `extra.title` replaces the generic title (an undo says so); it never names a server, because an OS notification shows it. */
+  start(kind: BulkKind, items: Item[], limits: Partial<RunSettings>, probe: (id: string) => Promise<HostStatus>, extra: { title?: string; source?: string; undoOf?: string } = {}): void {
     if (this.working) return;
     const settings = clampSettings(limits, kind);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const run = $state(newRun(kind, KIND_TITLE[kind], items, settings, Date.now(), id));
+    const run = $state(newRun(kind, extra.title ?? KIND_TITLE[kind], items, settings, Date.now(), id, extra));
     this.active = run;
     const env = realEnv(probe);
     this.handle = execute(run, items, {
@@ -117,10 +123,14 @@ class BulkStore {
       work: makeWork(kind, env, settings),
       save: (r) => {
         const rec = plain(r);
-        void historySave(rec).catch(() => {});
+        historySave(rec).then(
+          () => (this.historyProblem = ''),
+          (e) => (this.historyProblem = `This run could not be saved to the history${run.kind === 'settings' ? ', so it may not be possible to undo it later' : ''}: ${messageOf(e)}`),
+        );
         const i = this.history.findIndex((h) => h.id === rec.id);
         if (i >= 0) this.history[i] = rec;
         else this.history.unshift(rec);
+        if (this.history.length > HISTORY_CAP) this.history.splice(HISTORY_CAP);
       },
     });
     // Tell the person when it ends, unless they are looking at the window and everything went well.

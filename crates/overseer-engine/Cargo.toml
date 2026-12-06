@@ -1,0 +1,22 @@
+[package]
+name = "overseer-engine"
+description = "The read-only update engine: the plan and the restart verdict, computed in Rust. No shell, no scripts, no network."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Test doubles (a scripted host) for the crates that drive the engine in their own tests.
+testing = []
+
+[dependencies]
+serde_json.workspace = true
+regex.workspace = true
+nix.workspace = true
+overseer-proto = { path = "../overseer-proto" }
+
+[dev-dependencies]
+tempfile.workspace = true
+# The integration tests use the scripted host, which the library only builds with this feature.
+overseer-engine = { path = ".", features = ["testing"] }

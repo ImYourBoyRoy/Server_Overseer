@@ -18,10 +18,16 @@ pub struct Config {
     pub socket: PathBuf,
     pub exec_socket: PathBuf,
     pub audit_log: PathBuf,
-    /// Members of this group (and root) may use the daemon.
-    pub client_group: Option<String>,
-    /// Additional uids that may use it (tests, or a named service account).
+    /// Members of any of these existing groups (and root) may use the daemon. Empty by default: the installer names
+    /// who may call; Overseer never assumes a group of its own and never creates one.
+    pub client_groups: Vec<String>,
+    /// Additional uids that may use it (named users, tests).
     pub extra_uids: Vec<u32>,
+    /// The installer's record (`/etc/overseer/install.json`): its access lists are read on every connection, so a change
+    /// of who may call takes effect at once, with no restart. Used only if root owns it and nobody else can write it.
+    pub access_file: Option<PathBuf>,
+    /// The only uid that may own the access file (root; tests use their own).
+    pub access_owner: u32,
     pub max_connections: usize,
     /// Upper bound on one forwarded request; planning on a slow host can take minutes.
     pub exec_timeout: Duration,
@@ -33,8 +39,10 @@ impl Config {
             socket: PathBuf::from("/run/overseerd/overseerd.sock"),
             exec_socket: PathBuf::from("/run/overseer/exec.sock"),
             audit_log: PathBuf::from("/var/lib/overseerd/audit.jsonl"),
-            client_group: Some("overseer".into()),
+            client_groups: Vec::new(),
             extra_uids: Vec::new(),
+            access_file: None,
+            access_owner: 0,
             max_connections: 32,
             exec_timeout: Duration::from_secs(600),
         }
@@ -47,15 +55,32 @@ pub struct Caller {
     pub name: String,
 }
 
+/// The users and groups the access file allows now, or nothing if it is missing, not root's, or writable by others.
+fn file_access(path: &Path, owner: u32) -> (Vec<String>, Vec<String>) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::metadata(path) else { return (vec![], vec![]) };
+    if meta.uid() != owner || meta.mode() & 0o022 != 0 {
+        return (vec![], vec![]);
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| overseer_proto::account::parse_record(&t))
+        .map(|r| (r.users, r.groups))
+        .unwrap_or_default()
+}
+
 pub fn authorize(cfg: &Config, uid: u32) -> Option<Caller> {
     let user = User::from_uid(Uid::from_raw(uid)).ok().flatten();
     let name = user.as_ref().map(|u| u.name.clone()).filter(|n| valid_name(n)).unwrap_or_else(|| format!("uid{uid}"));
+    let (file_users, file_groups) = cfg.access_file.as_deref().map(|p| file_access(p, cfg.access_owner)).unwrap_or_default();
+    let in_group = |g: &String| match (Group::from_name(g).ok().flatten(), user.as_ref()) {
+        (Some(group), Some(user)) => user.gid == group.gid || group.mem.iter().any(|m| m == &user.name),
+        _ => false,
+    };
     let allowed = uid == 0
         || cfg.extra_uids.contains(&uid)
-        || cfg.client_group.as_deref().is_some_and(|g| match (Group::from_name(g).ok().flatten(), user.as_ref()) {
-            (Some(group), Some(user)) => user.gid == group.gid || group.mem.iter().any(|m| m == &user.name),
-            _ => false,
-        });
+        || user.as_ref().is_some_and(|u| file_users.iter().any(|n| n == &u.name))
+        || cfg.client_groups.iter().chain(file_groups.iter()).any(in_group);
     allowed.then_some(Caller { uid, name })
 }
 
@@ -101,7 +126,10 @@ pub fn bind(cfg: &Config) -> std::io::Result<UnixListener> {
         }
     }
     let listener = UnixListener::bind(&cfg.socket)?;
-    std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o660))?;
+    // Anyone on the host may connect; only an authorized uid is answered (see `authorize`, from the kernel's peer
+    // credentials), the rest are dropped before a byte is read. The installer never adds anyone to a group, so a
+    // permitted user outside the account's group must still be able to reach the socket.
+    std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o666))?;
     Ok(listener)
 }
 

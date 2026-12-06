@@ -1,7 +1,0 @@
-#!/bin/sh
-# Example post-restart hook. Post hooks run only after a SERVICES restart (a reboot ends the
-# process, so nothing runs after it). A failing post hook is reported as a problem (exit 4) but
-# does not undo the restart. Install like the pre-restart example, into post-restart.d/.
-set -eu
-echo "post-restart hook: restarted $UPDATE_CLEAN_SERVICES on $UPDATE_CLEAN_HOST"
-exit 0

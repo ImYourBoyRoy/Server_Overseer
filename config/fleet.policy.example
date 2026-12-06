@@ -1,6 +1,6 @@
 # ./config/fleet.policy
 #
-# Fleet policy for update-clean 3.x (reference/update-clean-py/, the Python reference implementation).
+# Fleet policy for Server Overseer's engine (the grammar the former Python update-clean 3.x also read).
 #
 # GOAL: fully unattended `update-clean --yes` (full-upgrade) on every host. Kernels, Docker,
 # containerd, libvirt/KVM, the NVIDIA driver and everything else upgrade as soon as they are
@@ -118,3 +118,11 @@ firmware report
 #                        LVFS-supported devices; the Dell servers mostly are not).
 #   needrestart auto     let the apt hook restart services needing it, during the run.
 #   hold <packages>      freeze a package outright (it then stops receiving fixes through apt too).
+#   upgrade-mode safe    every run uses `upgrade --with-new-pkgs`: it never removes an installed package (default: full).
+#   cache-clean obsolete every run uses `autoclean` instead of `clean` (default: all).
+#
+# MANAGED BLOCK: Server Overseer (the app, `overseer settings`) keeps its per-device settings between two marker lines
+# starting "# >>> overseer managed settings >>>" and "# <<< overseer managed settings <<<". It holds only the four rules
+# above plus `skip-stage`, and a lock's version in a trailing comment. It rewrites that block and nothing else; everything
+# you write outside it is left alone. A tool that predates `upgrade-mode` and `cache-clean` rejects the file, so do not use
+# the app's settings on a host that still runs such a tool.

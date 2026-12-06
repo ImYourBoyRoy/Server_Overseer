@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setupSteps, issueGroups, policyChanges, guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
+import { defaultUpdateSettings, handRuleLines, normalizeSettings, sameSettings, settingsChanges, lockProblem, deviceFloors, cleanRunOptions, isDefaultRunOptions, runOptionPhrases, SKIPPABLE_STAGES, setupSteps, issueGroups, policyChanges, guestHookState, fleetIssues, bytesText, fullestDisk, describeSessions, daemonFreshness, compareVersions, bulkEligibility, fleetTotals,  shutsVmsDown, newAction, rebootSteps, slugify, taskSummary, uniqueTaskId, TASK_KINDS, DEFAULT_RULES, busyReport, busySentence, matchesWatch, ago, attention, splitPackageLine, unitOrigin, unitFacts, unitLines, cardBadges, containerState, duration, lineTone, parseContainerPorts, vmState, listensOn, wellKnownPort, countUpdates, filterUpdates, shortError, gaugeTone, nameList, percent, upFor, describe, groupPorts, guessScheme, kernelBehind, levelOf, linksFor, matchesFilter, memory, portScope, restartNeeded, serviceState, summarize, autoUpdateState, updateCount } from './derive.ts';
 import type { HostStatus } from './types.ts';
 import type { BulkFacts } from './derive.ts';
 
 function status(over: Partial<HostStatus> = {}): HostStatus {
   return {
-    id: 'h', ok: true, error: null, error_kind: null, via: '1.2.3.4', tests: [], updates: [], services: [], timers: [], ports: [], containers: [], vms: [], own_addresses: [], disks: [], procs: [], busy_cpu: [], sessions: [], restart: null, plan: null, checked_at: 0,
+    id: 'h', ok: true, error: null, error_kind: null, via: '1.2.3.4', tests: [], updates: [], services: [], timers: [], ports: [], containers: [], vms: [], own_addresses: [], disks: [], procs: [], busy_cpu: [], sessions: [], checked_at: 0,
     facts: {
       hostname: 'h', os: 'Ubuntu', kernel: '7.0.0-44-generic', newest_kernel: '7.0.0-44-generic', uptime_since: '', load: '',
-      reboot_required: false, reboot_pkgs: [], upgradable: 0, root_used: '1%', mem_total_mb: 1024, mem_avail_mb: 512, update_clean: '', cores: 12,
+      reboot_required: false, reboot_pkgs: [], upgradable: 0, root_used: '1%', mem_total_mb: 1024, mem_avail_mb: 512, cores: 12,
     },
     ...over,
   };
@@ -35,19 +35,11 @@ test('an older running kernel or a reboot flag needs a restart, and restart wins
   assert.equal(restartNeeded(flagged), true);
 });
 
-test('the 3.x verdict overrides the basic facts', () => {
-  const s = status({ restart: { restart: { action: 'none', headline: '', reasons: [], services: [], unsafe_services: [], services_known: false, blockers: [], reboot_safe: true, guests_stopped_first: [], notes: [], next_steps: [] } } });
-  s.facts!.reboot_required = true;
-  assert.equal(restartNeeded(s), false);
-});
-
-test('updates are counted from the plan when there is one, else from apt facts', () => {
+test('updates are counted from the last check\'s apt facts', () => {
   const basic = status();
   basic.facts!.upgradable = 25;
   assert.equal(updateCount(basic), 25);
   assert.equal(levelOf(basic), 'updates');
-  const plan = status({ plan: { pending: true, notes: [], violations: [], apt: { upgrade: [{ kind: 'upgrade', package: 'a', old: '1', new: '2' }], autoremove: [], fix_broken: [], rc_purge: { eligible: [], protected: [] }, index_age_hours: 1 }, snap: { available: true, refresh: [{}, {}], prune: [], error: null }, system: { dkms_problems: [], required_services_down: [], firmware: { updates: [] } } } });
-  assert.equal(updateCount(plan), 3);
 });
 
 test('summarize counts each state and treats missing hosts as pending', () => {
@@ -403,7 +395,7 @@ test('a daemon is current, outdated, stopped or missing against the bundle', () 
   assert.equal(compareVersions('1.2', '1.2.0'), 0);
 });
 
-const facts = (over: Partial<BulkFacts> = {}): BulkFacts => ({ local: false, availability: 'ready', freshness: 'outdated', signInUser: 'alice', sudoAccount: { label: 'Mine', username: 'alice', has_password: true }, updates: 3, restart: 'reboot', blockers: 0, busyBlocking: false, daemonHost: 'srv', engine: 'update-clean 3.0.0a1', vmsRunning: 0, shutsVms: false, ...over });
+const facts = (over: Partial<BulkFacts> = {}): BulkFacts => ({ local: false, availability: 'ready', freshness: 'outdated', signInUser: 'alice', sudoAccount: { label: 'Mine', username: 'alice', has_password: true }, updates: 3, restart: 'reboot', blockers: 0, busyBlocking: false, daemonHost: 'srv', vmsRunning: 0, shutsVms: false, ...over });
 
 test('the daemon update needs a sudo account that fits the sign-in user', () => {
   assert.equal(bulkEligibility('daemon', facts()).ok, true);
@@ -412,8 +404,8 @@ test('the daemon update needs a sudo account that fits the sign-in user', () => 
   assert.match(bulkEligibility('daemon', facts({ sudoAccount: { label: 'Mine', username: 'alice', has_password: false } })).reason, /no saved password/);
   const fresh = bulkEligibility('daemon', facts({ freshness: 'missing' }));
   assert.equal(fresh.ok, true, 'a missing daemon is installed');
-  assert.match(fresh.reason, /will install the daemon\./);
-  assert.match(bulkEligibility('daemon', facts({ freshness: 'missing', engine: 'update-clean 2.4.0' })).reason, /3\.x engine/);
+  assert.match(fresh.reason, /will install the daemon/);
+  assert.match(fresh.reason, /account you choose/, 'the account is the person\'s choice, and the old engine no longer matters');
   assert.equal(bulkEligibility('daemon', facts({ freshness: 'missing', sudoAccount: null })).ok, false, 'still needs a sudo account');
   assert.equal(bulkEligibility('daemon', facts({ local: true })).ok, false);
 });
@@ -493,7 +485,7 @@ test('the fleet feed lists what needs a person, most urgent first, and says noth
 });
 
 test('a server left out of bulk actions is never eligible except for the daemon itself', () => {
-  const f = { local: false, excluded: true, availability: 'ready', freshness: 'current', signInUser: 'a', sudoAccount: { label: 'x', username: 'a', has_password: true }, updates: 3, restart: 'reboot', blockers: 0, busyBlocking: false, daemonHost: 'h', vmsRunning: 0, engine: '', shutsVms: false } as BulkFacts;
+  const f = { local: false, excluded: true, availability: 'ready', freshness: 'current', signInUser: 'a', sudoAccount: { label: 'x', username: 'a', has_password: true }, updates: 3, restart: 'reboot', blockers: 0, busyBlocking: false, daemonHost: 'h', vmsRunning: 0, shutsVms: false } as BulkFacts;
   for (const k of ['updates', 'reboot', 'shutdown'] as const) assert.equal(bulkEligibility(k, f).ok, false);
   assert.equal(bulkEligibility('daemon', f).ok, true);
   assert.match(bulkEligibility('updates', f).reason, /Left out of bulk actions/);
@@ -561,6 +553,12 @@ test('the setup steps follow what is actually done, and say what to press', () =
   assert.equal(ids({ remote: 4, withPassword: 4, daemonsInstalled: 1, bundleSignature: 'unsigned' }), 'servers:done passwords:done daemons:todo signing:todo');
   assert.deepEqual(mid[2].cta, { id: 'daemon', label: 'Install on 3' });
   assert.equal(mid[3].optional, true);
+  const unreachable = setupSteps({ remote: 5, withPassword: 5, daemonsInstalled: 0, daemonsMissing: 0, bundleSignature: null })[2];
+  assert.equal(unreachable.cta, null, 'servers that cannot be reached get no install button (it would act on nothing)');
+  assert.match(unreachable.detail, /5 could not be checked/);
+  const some = setupSteps({ remote: 5, withPassword: 5, daemonsInstalled: 1, daemonsMissing: 2, bundleSignature: null })[2];
+  assert.deepEqual(some.cta, { id: 'daemon', label: 'Install on 2' });
+  assert.match(some.detail, /2 could not be checked/);
   assert.equal(ids({ remote: 4, withPassword: 4, daemonsInstalled: 4, bundleSignature: 'valid' }), 'servers:done passwords:done daemons:done signing:done');
 });
 
@@ -582,4 +580,71 @@ test('trend samples are thinned, bounded and summarised in words', async () => {
   assert.equal(sparkPoints([0, 50, null, 100], 100, 20), '0.0,20.0 33.3,10.0 100.0,0.0');
   assert.equal(sparkPoints([5], 100, 20), '');
   assert.equal(sampleOf({ ok: false } as never), null);
+});
+
+test('run options leave out the defaults, order the stages as they run and never repeat one', () => {
+  assert.deepEqual(cleanRunOptions({}), {});
+  assert.deepEqual(cleanRunOptions({ safe_upgrade: false, autoclean: false, skip: [] }), {});
+  assert.ok(isDefaultRunOptions({ skip: [] }));
+  assert.deepEqual(cleanRunOptions({ safe_upgrade: true, skip: ['firmware', 'snap-prune', 'firmware', 'autoremove'] }), { safe_upgrade: true, skip: ['autoremove', 'snap-prune', 'firmware'] });
+  assert.ok(!isDefaultRunOptions({ autoclean: true }));
+});
+
+test('run options are described in words, and only the stages the daemon accepts are offered', () => {
+  assert.deepEqual(runOptionPhrases({}), []);
+  assert.deepEqual(runOptionPhrases({ safe_upgrade: true, autoclean: true, skip: ['snap-prune'] }), ['upgrade without removing any installed package', 'clean only obsolete cache files', 'skip “Remove old snap revisions”']);
+  // The same five names the protocol's SkipStage accepts; the upgrade, the index refresh and the cache clean are not skippable.
+  assert.deepEqual(SKIPPABLE_STAGES.map((s) => s.id), ['autoremove', 'rc-purge', 'snap-refresh', 'snap-prune', 'firmware']);
+});
+
+test('update settings compare equal whatever the order, and saving is described change by change', () => {
+  const a = { ...defaultUpdateSettings(), skip: ['firmware', 'snap-prune'] as ('firmware' | 'snap-prune')[], locks: [{ package: 'zz-lib' }, { package: 'aa-lib', version: '1.0' }] };
+  const b = { ...defaultUpdateSettings(), skip: ['snap-prune', 'firmware'] as ('firmware' | 'snap-prune')[], locks: [{ package: 'aa-lib', version: '1.0' }, { package: 'zz-lib' }] };
+  assert.ok(sameSettings(a, b));
+  assert.deepEqual(normalizeSettings(a).skip, ['snap-prune', 'firmware']);
+  assert.deepEqual(settingsChanges(a, b), []);
+  const next = { ...defaultUpdateSettings(), upgrade_mode: 'safe' as const, cache_clean: 'obsolete' as const, locks: [{ package: 'aa-lib', version: '1.0' }, { package: 'new-pkg' }] };
+  const changes = settingsChanges(a, next);
+  assert.ok(changes.some((c) => c.includes('never remove')) && changes.some((c) => c.includes('keep still-current')), changes.join('|'));
+  assert.ok(changes.some((c) => c.startsWith('Lock new-pkg') && c.includes('at once')), changes.join('|'));
+  assert.ok(changes.some((c) => c.startsWith('Unlock zz-lib')), changes.join('|'));
+  assert.ok(changes.some((c) => c.includes('Remove old snap revisions') && c.includes('run again')) && changes.some((c) => c.includes('Firmware') && c.includes('run again')), changes.join('|'));
+});
+
+test('a lock needs a real package name, not a pattern, and not one that is already locked', () => {
+  const locks = [{ package: 'libfoo' }];
+  assert.equal(lockProblem('', locks), '');
+  assert.equal(lockProblem('nvidia-driver-590', locks), '');
+  assert.equal(lockProblem('libc6:amd64', locks), '');
+  for (const bad of ['lib*', '-y', 'a b', 'A', 'x', 'foo;rm']) assert.notEqual(lockProblem(bad, locks), '', bad);
+  assert.match(lockProblem('libfoo', locks), /already locked/);
+});
+
+test('what the device already forces on every run is reported, including hand-written rules', () => {
+  assert.deepEqual(deviceFloors(null), { safe: false, autoclean: false, skip: new Set() });
+  const info = { revision: 'r', path: '/p', exists: true, managed: { ...defaultUpdateSettings(), upgrade_mode: 'safe' as const, skip: ['firmware' as const] }, file: { hold: [], skip: ['snap-prune', 'upgrade'], cache_clean: 'obsolete' as const }, locks_applied: [], writable: true, note: '' };
+  const f = deviceFloors(info);
+  assert.ok(f.safe && f.autoclean);
+  assert.deepEqual([...f.skip].sort(), ['firmware', 'snap-prune'], 'a stage the tool cannot skip per run is not listed');
+});
+
+test('copying update settings needs a running daemon, no job and no exclusion, and the device the app runs on may take part', () => {
+  assert.equal(bulkEligibility('settings', facts({ updates: 0, restart: 'none' })).ok, true, 'it does not depend on waiting updates or a restart verdict');
+  assert.equal(bulkEligibility('settings', facts({ local: true })).ok, true, 'a settings write cannot cut the app off');
+  assert.match(bulkEligibility('settings', facts({ excluded: true })).reason, /Left out of bulk actions/);
+  assert.match(bulkEligibility('settings', facts({ availability: 'not_installed' })).reason, /not installed/);
+  const down = bulkEligibility('settings', facts({ availability: 'unreachable' }));
+  assert.equal(down.ok, false);
+  assert.ok(down.reason.startsWith('Not started'), 'an unreachable server is retried later');
+  const job = bulkEligibility('settings', facts({ jobRunning: true }));
+  assert.equal(job.ok, false);
+  assert.match(job.reason, /^Not started: a job is running/);
+  assert.equal(bulkEligibility('updates', facts({ local: true })).ok, false, 'the other kinds still refuse the device the app runs on');
+});
+
+test('the hand-written rules are one sentence each, and a file with none says nothing', () => {
+  assert.deepEqual(handRuleLines(null), []);
+  assert.deepEqual(handRuleLines({ hold: [], skip: [] }), []);
+  assert.deepEqual(handRuleLines({ hold: ['nvidia-*', 'libfoo'], skip: ['firmware'], upgrade_mode: 'safe', cache_clean: 'obsolete' }), ['Locked by hand: nvidia-*, libfoo', 'Stages turned off by hand: firmware', 'Upgrade mode set by hand: safe', 'Cache cleaning set by hand: obsolete']);
+  assert.ok(issueGroups([]).length === 0);
 });

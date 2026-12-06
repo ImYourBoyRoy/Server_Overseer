@@ -1,0 +1,175 @@
+/* AddServerDialog.svelte: styles (class prefix `add-`). */
+.add-acct {
+  margin: 0.6rem 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-xs);
+}
+.add-acct label {
+  display: block;
+  margin: 0.3rem 0;
+}
+.add-acctname {
+  width: 11rem;
+}
+.add-steps {
+  display: flex;
+  gap: 0.3rem;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1.1rem;
+  font-size: var(--fs-sm);
+}
+.add-steps li {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+  padding-bottom: 0.45rem;
+  border-bottom: 2px solid var(--border);
+}
+.add-steps li.add-on {
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  border-bottom-color: var(--accent);
+}
+.add-steps li.add-done {
+  color: var(--ok);
+  border-bottom-color: var(--ok);
+}
+.add-n {
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: var(--radius-round);
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-bold);
+  background: var(--surface-2);
+}
+.add-steps li.add-on .add-n {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.add-steps li.add-done .add-n {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.add-found {
+  margin-top: 0.8rem;
+}
+.add-cands {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.add-cand {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  padding: 0.65rem 0.8rem;
+  margin: 0;
+}
+.add-cands input[type='radio'] {
+  margin-top: 0.25rem;
+  flex: none;
+}
+.add-cbody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.add-chead {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.add-addrs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.add-addrs code {
+  font-size: var(--fs-xs);
+  padding: 0.05em 0.45em;
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.add-via {
+  font-size: var(--fs-xs);
+}
+.add-cname {
+  font-weight: var(--fw-medium);
+}
+.add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
+}
+.add-wide {
+  grid-column: 1 / -1;
+}
+.add-addr {
+  display: grid;
+  grid-template-columns: 1fr 11rem auto;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.add-scan {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.8rem;
+  margin: 0.5rem 0;
+}
+.add-scan ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: var(--fs-xs);
+}
+.add-algo {
+  display: inline-block;
+  min-width: 4.5rem;
+  color: var(--muted);
+}
+.add-confirm {
+  display: block;
+  margin: 0.6rem 0;
+}
+.add-tests {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.add-ms {
+  margin-left: auto;
+}
+.add-dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.3rem 1.2rem;
+  margin: 0.5rem 0;
+}
+.add-dl dt {
+  color: var(--muted);
+}
+.add-dl dd {
+  margin: 0;
+}
+
+.add-hint {
+  margin: 0.4rem 0 0;
+  text-align: right;
+}
+.dialog-title:focus {
+  outline: none;
+}

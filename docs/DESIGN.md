@@ -22,8 +22,9 @@ One Rust program, Server Overseer, that is:
    here, with the code and config behind them readable by the user and by agents;
 7. configuration stored on every device; staged runs with emergency stops.
 
-The Python `update-clean` 3.0.0a1 (`reference/update-clean-py/`) is the **reference implementation and
-the specification**. It stays as shipped. Rollout of 3.x to other hosts is paused: one canary host runs it
+The Python `update-clean` 3.0.0a1 was the **reference implementation and
+the specification**; **removed on 2026-12-06 (owner: Rust only)**, its recorded behaviour kept as frozen golden vectors in
+`crates/overseer-engine/tests/golden/`. Rollout of 3.x to other hosts was paused and is moot: one canary host may still carry it
 (a private record, see `docs/rollouts/README.md`); the the build host, the second test host and laptop stay on the Bash 2.4.0 tool that
 Server_Manager owns. Deploying anything to any host stays an explicit, per-host authorisation
 (Server_Manager AGENTS.md rule 11); the device manager's install button is that authorisation.
@@ -65,8 +66,10 @@ every app speak the same protocol.
 - **MCP** is stdio (`overseer mcp`) on a desktop, using that device's key restricted to an agent tier.
   No MCP listener on servers.
 - **S1 transport (built):** no network listener at all. `overseerd` serves a unix socket only (sandboxed to
-  `AF_UNIX`), and remote clients run `ssh host overseer bridge`, so access is SSH keys plus membership of the
-  host's `overseer` group. The signed mTLS API below arrives with device pairing (S5).
+  `AF_UNIX`), and remote clients run `ssh host overseer bridge`, so access is SSH keys plus being on the daemon's
+  allow list (users and groups the installer was told about; no group membership is ever changed). The account the daemon
+  runs as is the installer user's choice (an existing account, or a new one called `overseer` by default); see
+  `deploy/README.md`. The signed mTLS API below arrives with device pairing (S5).
 - **Target transport: still a listener.** Each agent listens for the signed API on the Tailscale
   and LAN interfaces. No HTML, cookies, sessions or passwords: a request is a valid signed envelope
   from an enrolled key over a pinned-key mTLS channel, or it is dropped.
@@ -343,6 +346,29 @@ Test hosts: the canary host (canary, already on 3.0.0a1), the second test host, 
 **[open]** The project license (the reference implementation is Apache-2.0). Push relay hosting is
 assumed to be an owner-run Cloudflare Worker and is not yet confirmed.
 
+**[open] Job and log retention (owner decision pending; nothing is built, 2026-12-06).** What exists: the executor keeps one
+`<id>.json` record and one `<id>.log` per job under its state directory (`/var/lib/overseer/jobs/`) and **never removes them**;
+only a job that was refused before it started is deleted. One log is capped at 8 MiB (then one truncation note), a stored
+line at 8 KiB, but the number of jobs is unbounded, so the directory grows by at most 8 MiB plus a small record per run.
+`ListJobs` returns at most 100 records but reads and parses every record file to sort them, and startup recovery does the same,
+so both slow down as the directory grows. The daemon's audit log (`audit.jsonl`) has no size limit or rotation either. Not
+affected: the engine's own run logs under `/var/log/update-clean` are rotated (by default the newest 30 and none older than 90 days; the policy can change both), and the
+settings backups keep the newest 20. Options:
+
+1. *Count cap*: keep the newest N job pairs (for example 200) and delete older ones when a job finishes. Simple and predictable
+   in disk use; loses history on a host with many small jobs.
+2. *Age cap*: delete jobs older than D days (for example 90, matching the engine's run logs). History is kept for a known
+   time; disk use depends on how often jobs run.
+3. *Both*, whichever bites first, with the newest failed job always kept so a failure is never rotated out by later successes.
+4. *Size cap* on the whole directory (delete oldest first). Bounds disk exactly; most surprising when it deletes.
+5. *Compress then expire*: gzip finished logs after a day, then apply 1 or 2. Saves space, costs a reader that opens `.log.gz`.
+6. *Keep as it is*: acceptable on a host that updates a few times a week (about 8 MiB at worst per run, usually far less), but
+   it needs a manual `rm` eventually.
+
+Any option needs: pruning only finished jobs (never the running one), a test with a fake clock, an index or a bounded scan for
+`ListJobs`, the same treatment for `audit.jsonl` (rotation, never silent loss of the record of a state-changing request), and
+a note in `deploy/README.md`. Until the owner chooses, do not add retention.
+
 ## 15. Roadmap and todo (not in scope yet)
 
 - **Accounts for other people** through a site on Cloudflare with accounts in D1, so others can manage
@@ -357,4 +383,6 @@ assumed to be an owner-run Cloudflare Worker and is not yet confirmed.
 - Server_Manager `AGENTS.md` item 11 and `docs/UBUNTU_UPGRADE.md` describe 3.x as the unattended tool;
   update them when P2 exists.
 - The fan controller (service, config, API on 9105) stays out of scope; the daemon only verifies that
-  its unit is active, as 3.x does now.
+  its unit is active, as 3.x does now. Since 2026-12-04 it is also **read**: the app's probe makes one GET of
+  `/api/status`, and the root executor reads the controller's status file, only to warn before long operations and to
+  refuse a reboot during a fresh critical state (`docs/REQUIREMENTS.md` section I). Nothing is ever written to it.

@@ -12,7 +12,7 @@
 //! The book is one JSON file, private to the user (mode 0600), written atomically under a file lock, because the
 //! app and the MCP server both use it. It holds no secrets: host ids, typed operations and short sentences.
 
-use crate::{ApplyScope, Operation};
+use crate::Operation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -41,6 +41,8 @@ pub enum Mode {
 pub enum Class {
     Apply,
     Restart,
+    /// Who may call the daemon and which account it runs as. Always asks a person: there is no auto mode for it.
+    Access,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -56,6 +58,7 @@ impl Modes {
         match class {
             Class::Apply => self.apply,
             Class::Restart => self.restart,
+            Class::Access => Mode::Ask,
         }
     }
 }
@@ -111,10 +114,11 @@ pub struct Book {
 /// override, holding, resuming or interrupting the queue, and every read, which needs no approval).
 pub fn class_of(op: &Operation) -> Option<Class> {
     match op {
-        Operation::Apply { scope: ApplyScope::All {} | ApplyScope::Packages { .. } } => Some(Class::Apply),
+        Operation::Apply { .. } => Some(Class::Apply),
         Operation::RestartServices { .. } | Operation::Reboot { .. } | Operation::Shutdown { .. } | Operation::ServiceControl { .. } => {
             Some(Class::Restart)
         }
+        Operation::SetAccess { .. } | Operation::SetAccount { .. } => Some(Class::Access),
         _ => None,
     }
 }
@@ -181,11 +185,17 @@ impl Store {
         let mut book = self.read_file()?;
         let out = f(&mut book);
         let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
+        // A read (or a change that changed nothing) leaves the file alone: no rewrite, no new modification time, and a
+        // store the caller can only read still answers.
+        if std::fs::read_to_string(&self.path).is_ok_and(|on_disk| on_disk == text) {
+            return Ok(out);
+        }
         let tmp = self.path.with_extension("tmp");
         {
             let mut t =
                 std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
             t.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            t.sync_all().map_err(|e| e.to_string())?;
         }
         std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
         Ok(out)
@@ -207,11 +217,15 @@ impl Store {
         if host.is_empty() || host.len() > 64 {
             return Err("unknown host".into());
         }
+        if class == Class::Access {
+            return Err("account and access changes always wait for a person; they have no auto mode".into());
+        }
         self.with(|b| {
             let m = b.modes.entry(host.to_string()).or_default();
             match class {
                 Class::Apply => m.apply = mode,
                 Class::Restart => m.restart = mode,
+                Class::Access => {}
             }
             if *m == Modes::default() {
                 b.modes.remove(host);
@@ -352,7 +366,7 @@ mod tests {
         (d, s)
     }
     fn apply() -> Operation {
-        Operation::Apply { scope: ApplyScope::All {} }
+        Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }
     }
 
     #[test]
@@ -362,7 +376,7 @@ mod tests {
         assert_eq!(class_of(&Operation::Shutdown { host: "h".into() }), Some(Class::Restart));
         for op in [
             Operation::Status {},
-            Operation::Plan {},
+            Operation::Plan { options: Default::default() },
             Operation::Hold {},
             Operation::Resume {},
             Operation::Interrupt {},
@@ -374,6 +388,22 @@ mod tests {
     }
 
     #[test]
+    fn account_and_access_changes_always_ask_and_can_never_be_made_automatic() {
+        let set = Operation::SetAccess { users: vec!["alice".into()], groups: vec![] };
+        let switch = Operation::SetAccount { account: overseer_proto_account_spec() };
+        assert_eq!(class_of(&set), Some(Class::Access));
+        assert_eq!(class_of(&switch), Some(Class::Access));
+        let (_d, s) = store();
+        assert_eq!(s.mode("a", Class::Access).unwrap(), Mode::Ask);
+        assert!(s.set_mode("a", Class::Access, Mode::Auto).is_err());
+        assert_eq!(s.mode("a", Class::Access).unwrap(), Mode::Ask);
+    }
+
+    fn overseer_proto_account_spec() -> crate::AccountSpec {
+        crate::AccountSpec::Create { name: "overseer".into() }
+    }
+
+    #[test]
     fn modes_default_to_ask_and_a_default_entry_is_not_kept() {
         let (_d, s) = store();
         assert_eq!(s.mode("a", Class::Apply).unwrap(), Mode::Ask);
@@ -382,6 +412,18 @@ mod tests {
         assert_eq!(s.mode("a", Class::Restart).unwrap(), Mode::Ask, "the other class is untouched");
         s.set_mode("a", Class::Apply, Mode::Ask).unwrap();
         assert!(s.load(0).unwrap().modes.is_empty());
+    }
+
+    #[test]
+    fn reading_does_not_rewrite_the_file() {
+        let (_d, s) = store();
+        s.set_mode("a", Class::Apply, Mode::Auto).unwrap();
+        let path = s.path.clone();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert_eq!(s.mode("a", Class::Apply).unwrap(), Mode::Auto);
+        s.load(0).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before, "a read must not rewrite the book");
     }
 
     #[test]
@@ -452,7 +494,8 @@ mod tests {
                 std::thread::spawn(move || {
                     let s = Store::new(p);
                     for j in 0..5 {
-                        s.submit(&format!("h{i}-{j}"), Operation::Apply { scope: ApplyScope::All {} }, "", 0).unwrap();
+                        s.submit(&format!("h{i}-{j}"), Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }, "", 0)
+                            .unwrap();
                     }
                 })
             })

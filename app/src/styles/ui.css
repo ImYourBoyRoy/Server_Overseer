@@ -1,0 +1,140 @@
+/* Shared small pieces. Tone classes set --tone / --tone-bg once; badge, pill, banner, dot, gauge and mark read them. */
+.tone-ok, .tone-executed, .tone-trusted, .tone-running, .tone-none { --tone: var(--ok); --tone-bg: var(--ok-bg); }
+.tone-warn, .tone-restart, .tone-busy, .tone-new, .tone-restarting, .tone-reboot, .tone-restart-services { --tone: var(--restart); --tone-bg: var(--restart-bg); }
+.tone-down, .tone-unhealthy, .tone-blocked, .tone-err, .tone-error, .tone-bad, .tone-failed, .tone-denied, .tone-changed { --tone: var(--down); --tone-bg: var(--down-bg); }
+.tone-info, .tone-updates, .tone-run { --tone: var(--updates); --tone-bg: var(--updates-bg); }
+.tone-pending { --tone: var(--loading); --tone-bg: var(--loading-bg); }
+.tone-muted { --tone: var(--muted); --tone-bg: var(--surface-2); }
+.tone-loading, .tone-stopped { --tone: var(--loading); --tone-bg: var(--loading-bg); }
+
+/* Small rounded label. Neutral unless a tone class is added. */
+.badge {
+  display: inline-block;
+  padding: 0.05em 0.55em;
+  border-radius: var(--radius-pill);
+  background: var(--tone-bg, var(--surface-2));
+  color: var(--tone, var(--muted));
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+/* The same on a card background (surface) instead of a tinted one. */
+.badge-sq {
+  border-radius: var(--radius-xs);
+}
+.badge-count {
+  margin-left: 0.4rem;
+  letter-spacing: 0;
+}
+
+/* Colors the text with the current tone: <span class="tone-ok tone-text">. */
+.tone-text { color: var(--tone); }
+
+/* Status pill with a symbol (color is never the only signal). */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.15em 0.65em;
+  border-radius: var(--radius-pill);
+  background: var(--tone-bg);
+  color: var(--tone);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+/* A box of text with a tone: errors, warnings, confirmations. */
+.banner {
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--tone-bg);
+  color: var(--tone);
+}
+
+/* Status dot. */
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: var(--radius-round);
+  background: var(--tone, var(--loading));
+}
+
+/* Progress meter: <div class="gauge"><div class="gauge-fill tone-ok" style:--pct={n}></div></div> */
+.gauge {
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.gauge-fill {
+  display: block;
+  width: calc(var(--pct, 0) * 1%);
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--tone, var(--ok));
+}
+
+/* Small uppercase section heading. */
+.eyebrow {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.flex-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.flex-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.list-reset {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A dashed box for empty states and first-run hints. */
+.dashed {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+/* A bordered surface. */
+.card {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+/* A card-like button or label the person picks; .is-selected marks the current one. */
+.selectable {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.selectable:hover {
+  border-color: var(--accent);
+}
+.selectable.is-selected {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+  background: var(--surface-2);
+}

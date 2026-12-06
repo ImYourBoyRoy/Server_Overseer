@@ -1,0 +1,25 @@
+/* Modal dialogs. Markup: <dialog class="dialog"> with <h3 class="dialog-title"> and a .btn-row.end at the bottom.
+   Width is the only per-dialog choice (dialog-sm / dialog-md / dialog-lg). */
+.dialog {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  padding: 1.2rem 1.3rem;
+  box-shadow: var(--shadow-modal);
+}
+.dialog::backdrop {
+  background: var(--scrim);
+}
+.dialog-title {
+  margin: 0 0 var(--sp-3);
+}
+.dialog-md {
+  max-width: min(34rem, 92vw);
+}
+.dialog-lg {
+  width: min(46rem, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 1.2rem 1.4rem;
+}

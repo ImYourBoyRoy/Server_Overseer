@@ -1,0 +1,46 @@
+/* HostDetail.svelte: styles (class prefix `host-`). */
+.host-detail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.host-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem 1.4rem 0.7rem;
+}
+.host-h2 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+.host-sub {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  font-size: var(--fs-md);
+}
+.host-notice {
+  margin: 0 1.4rem 0.6rem;
+}
+.host-link {
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  margin-left: 0.6rem;
+  font: inherit;
+  font-weight: var(--fw-medium);
+}
+.host-check {
+  display: block;
+  margin: 0.5rem 0;
+  font-size: var(--fs-md);
+}

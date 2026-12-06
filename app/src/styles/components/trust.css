@@ -1,0 +1,21 @@
+/* TrustDialog.svelte: styles (class prefix `trust-`). */
+.trust-dialog {
+  width: min(38rem, 94vw);
+}
+.trust-ul {
+  padding-left: 1.1rem;
+  font-size: var(--fs-sm);
+}
+.trust-algo {
+  display: inline-block;
+  min-width: 4.5rem;
+  color: var(--muted);
+}
+.trust-ok {
+  color: var(--ok);
+}
+.trust-confirm {
+  display: block;
+  margin: 0.6rem 0;
+  font-size: var(--fs-md);
+}

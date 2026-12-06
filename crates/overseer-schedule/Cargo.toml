@@ -1,0 +1,23 @@
+[package]
+name = "overseer-schedule"
+description = "Schedule calendar maths: rules, time zones, DST, jitter, windows, blackouts, the plain-language sentence, a bounded next-runs search. No clock, no I/O."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["zones", "bundled-tzdb"]
+zones = ["dep:jiff"]
+bundled-tzdb = ["zones", "jiff/tzdb-bundle-always", "dep:jiff-tzdb"]
+
+[dependencies]
+overseer-proto.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff = { workspace = true, optional = true }
+jiff-tzdb = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

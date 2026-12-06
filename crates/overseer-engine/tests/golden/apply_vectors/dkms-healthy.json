@@ -1,0 +1,193 @@
+{
+ "error": null,
+ "events": [
+  "capture apt-get --version",
+  "capture dpkg --compare-versions 2.7.14 ge 2.1.10",
+  "capture df -hT / /boot /boot/efi",
+  "capture apt-mark showhold",
+  "mutate dpkg --force-confdef --force-confold --configure -a",
+  "capture apt-get --simulate --fix-broken install",
+  "mutate apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --error-on=any update",
+  "capture apt-get --simulate full-upgrade",
+  "capture apt-get --simulate autoremove --purge",
+  "capture dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n",
+  "mutate apt-get clean",
+  "capture dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*",
+  "capture dkms status",
+  "mutate apt-get check",
+  "capture dpkg --audit",
+  "capture dkms status"
+ ],
+ "exit_code": 0,
+ "files": {},
+ "hostname": "testhost",
+ "kernel": "7.0.0-43-generic",
+ "mutate_rc": {},
+ "mutation_env": {
+  "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --error-on=any update": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "apt-get check": null,
+  "apt-get clean": null,
+  "dpkg --force-confdef --force-confold --configure -a": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  }
+ },
+ "name": "dkms-healthy",
+ "options": {
+  "clean_all_cache": true,
+  "full": true,
+  "skip": []
+ },
+ "policy": "",
+ "replies": {
+  "apt-get --simulate --fix-broken install": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate autoremove --purge": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate full-upgrade": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate upgrade --with-new-pkgs": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --version": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "apt 2.7.14 (amd64)\n"
+   }
+  ],
+  "apt-mark showhold": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "df -hT / /boot /boot/efi": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Filesystem Type Size Used Avail Use% Mounted on\n/dev/sda2 ext4 100G 50G 50G 50% /\n/dev/sda1 vfat 1G 1G 1G 1% /boot/efi\n"
+   }
+  ],
+  "dkms status": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "nvidia-srv/580, 7.0.0-43-generic, x86_64: installed\nnvidia-srv/580, 7.0.0-44-generic, x86_64: installed\n"
+   }
+  ],
+  "dpkg --audit": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "linux-image-7.0.0-43-generic \tii \nlinux-image-7.0.0-44-generic \tii \n"
+   }
+  ],
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "du -sh /var/lib/snapd": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "1.0G\t/var/lib/snapd\n"
+   }
+  ]
+ },
+ "root": true,
+ "slept": [],
+ "summary": {
+  "changes": {},
+  "error": null,
+  "exit_code": 0,
+  "firmware_pending": [],
+  "full_upgrade": true,
+  "kernel": {
+   "newest_installed": "7.0.0-44-generic",
+   "reboot_needed": true,
+   "running": "7.0.0-43-generic"
+  },
+  "mode": "apply",
+  "ok": true,
+  "policy_source": "test.policy",
+  "problems": [],
+  "reboot": {
+   "packages": [],
+   "reasons": [
+    "running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic"
+   ],
+   "required": true
+  },
+  "restart": {
+   "action": "reboot",
+   "blockers": [],
+   "guests_stopped_first": [],
+   "headline": "reboot recommended: running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic",
+   "kernel": {
+    "newest_installed": "7.0.0-44-generic",
+    "reboot_needed": true,
+    "running": "7.0.0-43-generic"
+   },
+   "next_steps": [
+    "sudo update-clean --restart reboot"
+   ],
+   "notes": [],
+   "packages": [],
+   "reasons": [
+    "running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic"
+   ],
+   "reboot_safe": true,
+   "services": [],
+   "services_known": false,
+   "unsafe_services": []
+  },
+  "restart_services": [],
+  "schema_version": 1,
+  "unattended": true
+ },
+ "tools": [
+  "dkms"
+ ]
+}

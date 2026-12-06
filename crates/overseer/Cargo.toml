@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 overseer-proto.workspace = true
+overseer-schedule.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -23,6 +24,7 @@ clap.workspace = true
 
 [dev-dependencies]
 overseer-exec = { path = "../overseer-exec" }
+overseer-engine = { workspace = true, features = ["testing"] }
 overseerd = { path = "../overseerd" }
 tempfile.workspace = true
 nix.workspace = true

@@ -1,0 +1,101 @@
+/* SchedulePreview.svelte: the sentence, the findings and the table of next runs (class prefix `sch-`). */
+.sch-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.sch-pv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+}
+.sch-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+.sch-sentence {
+  margin: 0;
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+}
+.sch-source {
+  margin: 0;
+}
+
+/* each finding: a symbol, a word, the field, then the sentence */
+.sch-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.sch-finding {
+  display: grid;
+  grid-template-columns: auto auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-sm);
+  background: var(--tone-bg);
+  color: var(--tone);
+  font-size: var(--fs-sm);
+}
+.sch-icon {
+  font-weight: var(--fw-medium);
+}
+.sch-fword {
+  font-weight: var(--fw-medium);
+}
+.sch-ffield {
+  padding: 0 var(--sp-2);
+  border: 1px solid currentcolor;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+}
+.sch-ftext {
+  color: var(--text);
+}
+
+.sch-tablewrap {
+  overflow-x: auto;
+}
+.sch-table {
+  min-width: 28rem;
+}
+.sch-caption {
+  padding: 0 0 var(--sp-2);
+  text-align: left;
+  font-weight: var(--fw-medium);
+}
+.sch-table th[scope='row'] {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.sch-local {
+  white-space: nowrap;
+}
+.sch-utc {
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.sch-skip td {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.sch-note {
+  display: block;
+}
+.sch-hash {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

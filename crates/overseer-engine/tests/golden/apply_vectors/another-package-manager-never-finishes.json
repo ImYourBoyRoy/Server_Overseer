@@ -1,0 +1,144 @@
+{
+ "error": "another package-management process still owns an apt/dpkg lock after waiting 1 min:\nUSER PID ACCESS COMMAND\n/var/lib/dpkg/lock: root 7 F.... apt-get",
+ "events": [
+  "capture apt-get --version",
+  "capture dpkg --compare-versions 2.7.14 ge 2.1.10",
+  "capture df -hT / /boot /boot/efi",
+  "capture apt-mark showhold",
+  "capture fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock",
+  "capture fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock",
+  "capture fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock",
+  "capture fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock",
+  "capture fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock"
+ ],
+ "exit_code": 75,
+ "files": {},
+ "hostname": "testhost",
+ "kernel": "7.0.0-43-generic",
+ "mutate_rc": {},
+ "mutation_env": {},
+ "name": "another-package-manager-never-finishes",
+ "options": {
+  "clean_all_cache": true,
+  "full": true,
+  "skip": []
+ },
+ "policy": "lock-wait 1\n",
+ "replies": {
+  "apt-get --simulate --fix-broken install": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate autoremove --purge": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate full-upgrade": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate upgrade --with-new-pkgs": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --version": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "apt 2.7.14 (amd64)\n"
+   }
+  ],
+  "apt-mark showhold": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "df -hT / /boot /boot/efi": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Filesystem Type Size Used Avail Use% Mounted on\n/dev/sda2 ext4 100G 50G 50G 50% /\n/dev/sda1 vfat 1G 1G 1G 1% /boot/efi\n"
+   }
+  ],
+  "dpkg --audit": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "du -sh /var/lib/snapd": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "1.0G\t/var/lib/snapd\n"
+   }
+  ],
+  "fuser -v /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock": [
+   {
+    "rc": 0,
+    "stderr": "USER PID ACCESS COMMAND\n/var/lib/dpkg/lock: root 7 F.... apt-get\n",
+    "stdout": ""
+   }
+  ]
+ },
+ "root": true,
+ "slept": [
+  15,
+  15,
+  15,
+  15
+ ],
+ "summary": {
+  "changes": {},
+  "error": "another package-management process still owns an apt/dpkg lock after waiting 1 min:\nUSER PID ACCESS COMMAND\n/var/lib/dpkg/lock: root 7 F.... apt-get",
+  "exit_code": 75,
+  "firmware_pending": [],
+  "full_upgrade": true,
+  "kernel": null,
+  "mode": "apply",
+  "ok": false,
+  "policy_source": "test.policy",
+  "problems": [],
+  "reboot": {
+   "packages": [],
+   "reasons": [],
+   "required": false
+  },
+  "restart": null,
+  "restart_services": [],
+  "schema_version": 1,
+  "unattended": true
+ },
+ "tools": [
+  "fuser"
+ ]
+}

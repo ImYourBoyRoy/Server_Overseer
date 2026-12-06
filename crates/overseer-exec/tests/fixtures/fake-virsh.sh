@@ -9,7 +9,9 @@ for a in "$@"; do case "$a" in list|shutdown|domstate|start) verb=$a ;; esac; do
 for a in "$@"; do name=$a; done
 case "$verb" in shutdown|start) echo "virsh $verb $name" >> "$DIR/calls.log" ;; esac
 case "$verb" in
-  list) cat "$STATE" ;;
+  list)
+    if grep -q '^VIRSH_LIST_FAIL=1' "$DIR/fake.conf" 2>/dev/null; then echo "error: failed to connect to the hypervisor" >&2; exit 1; fi
+    cat "$STATE" ;;
   shutdown)
     if grep -q "^STUBBORN=$name\$" "$DIR/fake.conf" 2>/dev/null; then exit 0; fi
     grep -vx "$name" "$STATE" > "$STATE.new"; mv "$STATE.new" "$STATE"; exit 0 ;;

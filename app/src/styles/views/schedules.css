@@ -1,0 +1,142 @@
+/* SchedulesTab.svelte and ScheduleBuilder.svelte: the Schedules tab and its draft form (class prefix `sch-`).
+   Colors come from the shared tokens, so light and dark both work; nothing relies on color alone. */
+.sch-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: 78rem;
+  container-type: inline-size;
+}
+.sch-banner {
+  align-self: stretch;
+}
+.sch-lead-icon {
+  margin-right: var(--sp-2);
+}
+.sch-now {
+  margin: 0;
+}
+.sch-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+/* the form beside the preview when there is room, stacked when there is not */
+.sch-cols {
+  display: grid;
+  gap: var(--sp-5);
+  align-items: start;
+}
+@container (min-width: 66rem) {
+  .sch-cols {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+  /* the answer stays in view while the long form is filled in */
+  .sch-cols > :last-child {
+    position: sticky;
+    top: 0;
+  }
+}
+.sch-builder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-6);
+  box-shadow: var(--shadow);
+}
+.sch-h {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.sch-p {
+  margin: 0;
+}
+.sch-hint {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-xs);
+}
+.sch-label {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.sch-fieldset {
+  margin: 0;
+  background: var(--surface-2);
+}
+.sch-fieldset .field {
+  margin-bottom: var(--sp-3);
+}
+.sch-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.sch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-3);
+}
+.sch-flush {
+  margin-bottom: 0;
+}
+.sch-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+.sch-time {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.sch-zone input {
+  max-width: 20rem;
+}
+.sch-blackouts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  align-items: flex-start;
+}
+.sch-blackout {
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.sch-why {
+  flex: 1;
+  min-width: 10rem;
+}
+/* options that belong to the checkbox above them */
+.sch-sub {
+  margin: 0 0 var(--sp-3) var(--sp-6);
+  padding-left: var(--sp-4);
+  border-left: 2px solid var(--border);
+}
+.sch-defaults {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+}
+.sch-defaults dt {
+  font-weight: var(--fw-medium);
+}
+.sch-defaults dd {
+  margin: var(--sp-1) 0 0;
+  color: var(--muted);
+}
+.sch-paste {
+  display: block;
+  width: 100%;
+  margin-top: var(--sp-1);
+  min-height: 16rem;
+}

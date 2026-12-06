@@ -1,13 +1,8 @@
 # contract/
 
-Home of the **conformance contract** the Rust Server Overseer must match (phase P0 in
-[`../docs/DESIGN.md`](../docs/DESIGN.md), section 12). Empty until P0 starts.
+Where the **conformance contract** lives. It is already in place, in the engine crate: the frozen golden vectors in
+[`../crates/overseer-engine/tests/golden/`](../crates/overseer-engine/tests/golden/README.md) (plan, verdict and update run, recorded from
+the Python reference before it was removed on 2026-12-06) and the fleet policy meaning tests in
+[`../crates/overseer-engine/tests/fleet_policy.rs`](../crates/overseer-engine/tests/fleet_policy.rs).
 
-Planned contents, each versioned and produced from the Python reference (`../reference/update-clean-py/`):
-
-- JSON schemas for `last-run.json` and `last-restart.json`
-- the policy grammar and golden policy-parse results (including the fleet policy for every host)
-- the `update-clean-restart:` verdict line and the exit-code table
-- sample screens for plan, apply and restart from the deterministic stub host
-
-Every entry names the reference command that produced it and has a test that the reference still does.
+This folder stays empty on purpose until a contract outside the engine is needed (for example JSON schemas for the daemon protocol).

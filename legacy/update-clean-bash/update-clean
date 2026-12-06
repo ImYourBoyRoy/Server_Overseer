@@ -1,0 +1,482 @@
+#!/usr/bin/env bash
+# ./tools/update-clean/update-clean
+set -Eeuo pipefail
+IFS=$'\n\t'
+umask 077
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    printf 'Run this script; do not source it.\n' >&2
+    return 1
+fi
+
+readonly VERSION="2.5.0"
+ORIGINAL_ARGS=("$@")
+FULL_UPGRADE=1
+CLEAN_ALL_CACHE=1
+PURGE_RC=1
+REFRESH_SNAP=1
+PRUNE_SNAP=1
+YES_MODE=0
+
+usage() {
+    cat <<'USAGE'
+Usage: update-clean [OPTIONS]
+
+Ubuntu/Debian APT and Snap maintenance with previews, package-state repair,
+logging, and post-run auditing.
+
+Defaults:
+  full-upgrade, complete downloaded-package cache cleaning, autoremove --purge,
+  reviewed residual-configuration purging, and removal of disabled old Snap
+  revisions. Upgrade and purge plans are
+  previewed before execution and remain interactive (unless --yes).
+
+Options:
+  --full          Explicitly use full-upgrade (default). May remove installed
+                  packages only after the displayed plan is approved.
+  --safe-upgrade  Use upgrade --with-new-pkgs instead; installed packages will
+                  not be removed by the upgrade stage.
+  --clean-cache   Explicitly delete the entire downloaded .deb cache (default).
+  --autoclean     Delete only obsolete/unavailable cached package archives.
+  --no-snap        Skip Snap refreshes and old-revision cleanup (both are on by
+                  default when snapd is present).
+  --no-snap-prune Refresh Snaps but keep disabled old revisions (rollback copies).
+  --no-rc-purge   Do not offer to purge residual "rc" package configurations.
+  --yes           Unattended: auto-approve displayed APT/Snap update plans;
+                  allow non-TTY; use DEBIAN_FRONTEND=noninteractive + apt -y.
+                  Full-upgrade is refused if a Tesla P40 is detected.
+  -h, --help      Show this help.
+  --version       Show version.
+USAGE
+}
+
+die() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+confirm() {
+    local prompt=${1:-"Continue?"}
+    if ((YES_MODE)); then
+        printf '%s [y/N] y  (auto --yes)\n' "$prompt"
+        return 0
+    fi
+    local reply
+    read -r -p "$prompt [y/N] " reply
+    [[ "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+has_snap_refresh_rows() {
+    awk '
+        NF && $1 != "Name" && $1 != "All" && $1 != "No" { found = 1 }
+        END { exit !found }
+    ' <<<"$1"
+}
+
+# Prints "name<TAB>revision" for every disabled (superseded, not running) snap
+# revision. The active revision is never listed: snapd marks only inactive ones
+# "disabled" in the Notes column.
+list_disabled_snap_revisions() {
+    "${SUDO[@]}" snap list --all 2>/dev/null |
+        awk 'BEGIN { OFS = "\t" }
+             NR > 1 && $NF ~ /(^|,)disabled(,|$)/ { print $1, $3 }'
+}
+
+has_tesla_p40() {
+    local gpu_names
+    if command -v nvidia-smi >/dev/null 2>&1 &&
+       gpu_names="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)"; then
+        if grep -qi 'Tesla P40' <<<"$gpu_names"; then
+            return 0
+        fi
+    fi
+    if command -v lspci >/dev/null 2>&1 &&
+       lspci -nn 2>/dev/null | grep -qi 'Tesla P40'; then
+        return 0
+    fi
+    return 1
+}
+
+while (($#)); do
+    case "$1" in
+        --full) FULL_UPGRADE=1 ;;
+        --safe-upgrade|--safe) FULL_UPGRADE=0 ;;
+        --clean-cache) CLEAN_ALL_CACHE=1 ;;
+        --autoclean) CLEAN_ALL_CACHE=0 ;;
+        --no-snap) REFRESH_SNAP=0 ;;
+        --no-snap-prune) PRUNE_SNAP=0 ;;
+        --no-rc-purge) PURGE_RC=0 ;;
+        --yes|--unattended|-y) YES_MODE=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --version) printf 'update-clean %s\n' "$VERSION"; exit 0 ;;
+        *) die "Unknown option: $1" ;;
+    esac
+    shift
+done
+
+if ((!YES_MODE)); then
+    [[ -t 0 && -t 1 ]] || die "An interactive terminal is required (or pass --yes)."
+fi
+
+for command_name in apt-get apt-mark dpkg dpkg-query awk grep tee df date mktemp sed uname; do
+    command -v "$command_name" >/dev/null 2>&1 || die "Required command not found: $command_name"
+done
+
+apt_version="$(apt-get --version | awk 'NR == 1 {print $2}')"
+if [[ -z "$apt_version" ]] || ! dpkg --compare-versions "$apt_version" ge 2.1.10; then
+    die "APT $apt_version is too old for strict repository-error handling (--error-on=any); update APT before using update-clean."
+fi
+
+if ((EUID == 0)); then
+    SUDO=()
+else
+    command -v sudo >/dev/null 2>&1 || die "sudo is required when not running as root."
+    if ((YES_MODE)); then
+        # Non-interactive: rely on NOPASSWD or caller-fed sudo; prompt once via sudo -v if needed.
+        if ! sudo -n true 2>/dev/null; then
+            sudo -v || die "sudo authentication failed."
+        fi
+    else
+        sudo -v || die "sudo authentication failed."
+    fi
+    SUDO=(sudo)
+fi
+
+if [[ ${UPDATE_CLEAN_INHIBITED:-0} != 1 ]] &&
+   [[ -d /run/systemd/system ]] &&
+   command -v systemd-inhibit >/dev/null 2>&1 &&
+   systemd-inhibit --list >/dev/null 2>&1; then
+    export UPDATE_CLEAN_INHIBITED=1
+    if ((EUID == 0)); then
+        exec systemd-inhibit \
+            --what=shutdown:sleep \
+            --who=update-clean \
+            --why="System package maintenance in progress" \
+            --mode=block \
+            "$0" "${ORIGINAL_ARGS[@]}"
+    else
+        exec "${SUDO[@]}" env UPDATE_CLEAN_INHIBITED=1 systemd-inhibit \
+            --what=shutdown:sleep \
+            --who=update-clean \
+            --why="System package maintenance in progress" \
+            --mode=block \
+            "$0" "${ORIGINAL_ARGS[@]}"
+    fi
+fi
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/update-clean"
+mkdir -p "$state_dir"
+log_file="$(mktemp "$state_dir/$(date +'%Y%m%d-%H%M%S').XXXXXX.log")"
+exec > >(tee -a "$log_file") 2>&1
+
+trap 'rc=$?; if ((rc != 0)); then printf "\nFAILED with exit code %d. Log: %s\n" "$rc" "$log_file"; fi' EXIT
+trap 'printf "\nInterrupted. Package tools may need recovery on the next run.\n" >&2; exit 130' INT TERM
+
+export LC_ALL=C
+if ((YES_MODE)); then
+    readonly -a APT_ENV=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none)
+    readonly -a APT_YES=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    readonly -a DPKG_OPTIONS=(--force-confdef --force-confold)
+    echo "Mode: unattended (--yes)"
+else
+    readonly -a APT_ENV=(env DEBIAN_FRONTEND=readline NEEDRESTART_MODE=l)
+    readonly -a APT_YES=()
+    readonly -a DPKG_OPTIONS=()
+fi
+readonly -a LOCK_FILES=(
+    /var/lib/dpkg/lock-frontend
+    /var/lib/dpkg/lock
+    /var/cache/apt/archives/lock
+    /var/lib/apt/lists/lock
+)
+
+echo "=== Ubuntu/Debian package maintenance v$VERSION ==="
+echo "Log: $log_file"
+echo
+
+if command -v fuser >/dev/null 2>&1 && "${SUDO[@]}" fuser "${LOCK_FILES[@]}" >/dev/null 2>&1; then
+    echo "Another package-management process currently owns an APT/dpkg lock:"
+    "${SUDO[@]}" fuser -v "${LOCK_FILES[@]}" || true
+    die "Wait for that process to finish, then rerun update-clean."
+fi
+
+echo "System: $(. /etc/os-release 2>/dev/null; printf '%s %s' "${PRETTY_NAME:-unknown}" "$(uname -m)")"
+echo "Kernel: $(uname -r)"
+if ((YES_MODE && FULL_UPGRADE)) && has_tesla_p40; then
+    die "Refusing unattended full-upgrade on a Tesla P40 host. Follow the project's upgrade-assess P40 driver plan first; see docs/UBUNTU_UPGRADE.md."
+fi
+if ((FULL_UPGRADE)); then
+    echo "Upgrade policy: full-upgrade (default; removals require plan approval)"
+else
+    echo "Upgrade policy: safe upgrade --with-new-pkgs (no upgrade-stage removals)"
+fi
+if ((CLEAN_ALL_CACHE)); then
+    echo "Cache policy: clean all downloaded package archives (default)"
+else
+    echo "Cache policy: autoclean obsolete/unavailable archives only"
+fi
+if ((REFRESH_SNAP)); then
+    echo "Snap policy: refresh installed snaps when snapd is available"
+    if ((PRUNE_SNAP)); then
+        echo "Snap revisions: remove disabled old revisions after refresh (default)"
+    else
+        echo "Snap revisions: keep disabled old revisions (--no-snap-prune)"
+    fi
+else
+    echo "Snap policy: disabled by --no-snap"
+fi
+echo
+
+echo "Filesystem headroom:"
+df -hT / /boot /boot/efi 2>/dev/null | awk 'NR == 1 || !seen[$7]++'
+echo
+
+held_packages="$(apt-mark showhold 2>/dev/null || true)"
+if [[ -n "$held_packages" ]]; then
+    echo "Held packages (will not be upgraded):"
+    printf '  %s\n' $held_packages
+    echo
+fi
+
+echo "[1/10] Repairing interrupted package configuration..."
+"${SUDO[@]}" "${APT_ENV[@]}" dpkg "${DPKG_OPTIONS[@]}" --configure -a
+
+echo
+echo "[2/10] Previewing broken-dependency repair..."
+fix_broken_preview="$("${SUDO[@]}" "${APT_ENV[@]}" apt-get --simulate --fix-broken install)"
+printf '%s\n' "$fix_broken_preview"
+if grep -Eq '^(Inst|Remv|Purg) ' <<<"$fix_broken_preview"; then
+    if grep -Eq '^(Remv|Purg) ' <<<"$fix_broken_preview"; then
+        echo "WARNING: the repair plan includes package removals."
+    fi
+    if confirm "Apply this broken-dependency repair plan?"; then
+        "${SUDO[@]}" "${APT_ENV[@]}" apt-get "${APT_YES[@]}" --fix-broken install
+    else
+        die "Broken-dependency repair declined; no later maintenance stages were run."
+    fi
+else
+    echo "No broken-dependency repair actions are required."
+fi
+
+echo
+echo "[3/10] Refreshing package indexes (fail on any repository error)..."
+"${SUDO[@]}" "${APT_ENV[@]}" apt-get "${APT_YES[@]}" --error-on=any update
+
+echo
+echo "[4/10] Previewing package upgrades..."
+if ((FULL_UPGRADE)); then
+    upgrade_action=(full-upgrade)
+    echo "Mode: full-upgrade. Installed packages may be removed if dependency resolution requires it."
+else
+    upgrade_action=(upgrade --with-new-pkgs)
+    echo "Mode: safe upgrade. New dependencies are allowed; installed packages will not be removed."
+fi
+
+upgrade_preview="$("${SUDO[@]}" "${APT_ENV[@]}" apt-get --simulate "${upgrade_action[@]}")"
+printf '%s\n' "$upgrade_preview"
+
+if grep -q '^Remv ' <<<"$upgrade_preview"; then
+    echo
+    echo "WARNING: the upgrade plan includes package removals. Review every Remv line above."
+fi
+
+if ! grep -Eq '^(Inst|Remv) ' <<<"$upgrade_preview"; then
+    echo "No package changes are present in the upgrade plan."
+else
+    echo
+    if confirm "Apply this upgrade plan?"; then
+        "${SUDO[@]}" "${APT_ENV[@]}" apt-get "${APT_YES[@]}" "${upgrade_action[@]}"
+    else
+        die "Upgrade declined; cleanup was not continued against a partially reviewed state."
+    fi
+fi
+
+echo
+echo "[5/10] Previewing unused dependency purge..."
+autoremove_preview="$("${SUDO[@]}" "${APT_ENV[@]}" apt-get --simulate autoremove --purge)"
+printf '%s\n' "$autoremove_preview"
+
+if grep -Eq '^(Remv|Purg) ' <<<"$autoremove_preview"; then
+    echo
+    echo "Review the packages above. Mark anything you still use as manual before proceeding:"
+    echo "  sudo apt-mark manual PACKAGE"
+    echo
+    if confirm "Remove these unused dependencies and purge their configuration?"; then
+        "${SUDO[@]}" "${APT_ENV[@]}" apt-get "${APT_YES[@]}" autoremove --purge
+    else
+        echo "Unused dependency purge skipped."
+    fi
+else
+    echo "No unused dependency packages found."
+fi
+
+echo
+echo "[6/10] Reviewing residual package configurations..."
+if ((PURGE_RC)); then
+    mapfile -t rc_packages < <(
+        dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 2>/dev/null |
+            awk '$1 == "rc" {print $2}'
+    )
+
+    purge_packages=()
+    protected_packages=()
+
+    for package_name in "${rc_packages[@]:-}"; do
+        [[ -n "$package_name" ]] || continue
+        case "$package_name" in
+            grub|grub-*|grub2*|shim|shim-*|systemd-boot*|lilo|elilo)
+                protected_packages+=("$package_name")
+                ;;
+            *)
+                purge_packages+=("$package_name")
+                ;;
+        esac
+    done
+
+    if ((${#protected_packages[@]})); then
+        echo "Protected bootloader residuals were NOT selected automatically:"
+        printf '  %s\n' "${protected_packages[@]}"
+        echo "Review and purge those manually only after verifying the active boot path."
+        echo
+    fi
+
+    if ((${#purge_packages[@]} == 0)); then
+        echo "No ordinary residual package configurations found."
+    else
+        echo "Residual configurations eligible for purge:"
+        printf '  %s\n' "${purge_packages[@]}"
+        echo
+
+        rc_preview="$("${SUDO[@]}" "${APT_ENV[@]}" apt-get --simulate purge "${purge_packages[@]}")"
+        printf '%s\n' "$rc_preview"
+        echo
+
+        if confirm "Purge these residual configurations?"; then
+            "${SUDO[@]}" "${APT_ENV[@]}" apt-get "${APT_YES[@]}" purge "${purge_packages[@]}"
+        else
+            echo "Residual configuration purge skipped."
+        fi
+    fi
+else
+    echo "Residual configuration purge disabled by --no-rc-purge."
+fi
+
+echo
+echo "[7/10] Cleaning the package cache..."
+if ((CLEAN_ALL_CACHE)); then
+    echo "Deleting all downloaded package archives."
+    "${SUDO[@]}" apt-get clean
+else
+    echo "Deleting only obsolete/unavailable package archives."
+    "${SUDO[@]}" apt-get autoclean
+fi
+
+echo
+echo "[8/10] Refreshing Snap packages and removing disabled old revisions..."
+if ((!REFRESH_SNAP)); then
+    echo "Snap refresh skipped by --no-snap."
+elif ! command -v snap >/dev/null 2>&1; then
+    echo "Snap is not installed; skipping Snap refresh."
+else
+    if ! "${SUDO[@]}" snap list >/dev/null; then
+        die "The snap command is installed, but snapd did not answer. Check snapd, then rerun update-clean."
+    fi
+
+    if ! snap_preview="$("${SUDO[@]}" snap refresh --list 2>&1)"; then
+        printf '%s\n' "$snap_preview"
+        die "Could not check for Snap refreshes."
+    fi
+    printf '%s\n' "$snap_preview"
+
+    if has_snap_refresh_rows "$snap_preview"; then
+        if confirm "Refresh the Snap packages listed above?"; then
+            "${SUDO[@]}" snap refresh
+            if ! snap_remaining="$("${SUDO[@]}" snap refresh --list 2>&1)"; then
+                printf '%s\n' "$snap_remaining"
+                die "Snap refresh ran, but its final status could not be checked."
+            fi
+            if has_snap_refresh_rows "$snap_remaining"; then
+                echo "Snap refresh candidates remain after the refresh (possibly held or blocked by a running app):"
+                printf '%s\n' "$snap_remaining"
+                die "Snap updates remain pending; inspect the listed snaps and rerun update-clean."
+            fi
+            echo "Snap refresh completed; no refresh candidates remain."
+        else
+            echo "Snap refresh skipped by operator."
+        fi
+    else
+        echo "No Snap refresh candidates found."
+    fi
+
+    echo
+    echo "Disabled old Snap revisions:"
+    if ((!PRUNE_SNAP)); then
+        echo "Old revision cleanup skipped by --no-snap-prune."
+    else
+        mapfile -t disabled_revisions < <(list_disabled_snap_revisions)
+        if ((${#disabled_revisions[@]} == 0)); then
+            echo "No disabled Snap revisions found."
+        else
+            printf '  %-28s %s\n' "SNAP" "REVISION"
+            for entry in "${disabled_revisions[@]}"; do
+                IFS=$'\t' read -r snap_name snap_rev <<<"$entry"
+                printf '  %-28s %s\n' "$snap_name" "$snap_rev"
+            done
+            echo "Active revisions are never removed; removed revisions can no longer be rolled back to."
+            echo "Space used by snapd before cleanup: $("${SUDO[@]}" du -sh /var/lib/snapd 2>/dev/null | awk '{print $1}')"
+            if confirm "Remove the ${#disabled_revisions[@]} disabled Snap revision(s) listed above?"; then
+                snap_prune_failures=0
+                for entry in "${disabled_revisions[@]}"; do
+                    IFS=$'\t' read -r snap_name snap_rev <<<"$entry"
+                    if ! "${SUDO[@]}" snap remove "$snap_name" --revision="$snap_rev"; then
+                        echo "WARNING: could not remove $snap_name revision $snap_rev."
+                        snap_prune_failures=$((snap_prune_failures + 1))
+                    fi
+                done
+                echo "Space used by snapd after cleanup: $("${SUDO[@]}" du -sh /var/lib/snapd 2>/dev/null | awk '{print $1}')"
+                ((snap_prune_failures == 0)) || die "$snap_prune_failures disabled Snap revision(s) could not be removed; inspect 'snap list --all' and rerun."
+            else
+                echo "Disabled Snap revision cleanup skipped by operator."
+            fi
+        fi
+    fi
+fi
+
+echo
+echo "[9/10] Auditing package state..."
+"${SUDO[@]}" apt-get check
+
+if ! audit_output="$("${SUDO[@]}" dpkg --audit 2>&1)"; then
+    printf '%s\n' "$audit_output"
+    die "dpkg --audit failed to run successfully."
+fi
+
+if [[ -n "$audit_output" ]]; then
+    printf '%s\n' "$audit_output"
+    die "dpkg reported an inconsistent or incomplete package state."
+else
+    echo "APT dependency check and dpkg audit passed."
+fi
+
+echo
+echo "[10/10] Checking restart requirements..."
+if command -v needrestart >/dev/null 2>&1; then
+    "${SUDO[@]}" needrestart -r l || echo "WARNING: needrestart returned a nonzero status."
+else
+    echo "needrestart is not installed; skipping process restart analysis."
+fi
+
+echo
+if [[ -f /var/run/reboot-required ]]; then
+    echo "REBOOT REQUIRED"
+    if [[ -s /var/run/reboot-required.pkgs ]]; then
+        echo "Packages requesting reboot:"
+        sed 's/^/  /' /var/run/reboot-required.pkgs
+    fi
+else
+    echo "No reboot flag found."
+fi
+
+echo
+echo "Maintenance completed successfully."
+echo "Log: $log_file"

@@ -56,7 +56,6 @@ export interface Facts {
   root_used: string;
   mem_total_mb: number | null;
   mem_avail_mb: number | null;
-  update_clean: string;
   cores: number | null;
 }
 
@@ -67,7 +66,7 @@ export interface AptAction {
   new: string | null;
 }
 
-/** `update-clean --restart-report --json` (3.x hosts), the `restart` object inside the document. */
+/** The restart verdict, the `restart` object inside the daemon's verdict document. */
 export interface Verdict {
   action: 'none' | 'restart-services' | 'reboot';
   headline: string;
@@ -86,7 +85,7 @@ export interface RestartDoc {
   restart: Verdict;
 }
 
-/** `update-clean --plan --json` (3.x hosts). Only the parts the UI reads are typed. */
+/** The daemon's plan document. Only the parts the UI reads are typed. */
 export interface PlanDoc {
   pending: boolean;
   version?: string;
@@ -217,9 +216,29 @@ export interface HostStatus {
   busy_cpu: CpuUse[];
   /** People logged in at a terminal. */
   sessions: LoginSession[];
-  restart: RestartDoc | null;
-  plan: PlanDoc | null;
+  /** The fan controller's status (read only); absent from a probe that did not report it. */
+  thermal?: ThermalReading | null;
   checked_at: number;
+}
+
+/** What the host's fan controller says, mirrored from `overseer_proto::thermal`. The rules (staleness, what blocks a reboot) live there. */
+export type ThermalState = 'not_installed' | 'down' | 'stale' | 'no_data' | 'starting' | 'ok' | 'elevated' | 'alarm' | 'unknown';
+
+export interface ThermalReading {
+  state: ThermalState;
+  mode: string | null;
+  tier: string | null;
+  /** False: the controller cannot set fans on this host, so it only reports. */
+  racadm_supported: boolean | null;
+  age_secs: number | null;
+  hottest: { gpu_c: number | null; cpu_c: number | null; disk_c: number | null; inlet_c: number | null };
+  fans: { count: number; min_rpm: number | null; max_rpm: number | null; pwm_percent: number | null };
+  headline: string;
+  detail: string[];
+  /** A warning to show before a long upgrade or a reboot. */
+  caution: string | null;
+  /** Why a reboot is refused (a fresh critical state), else null. */
+  reboot_blocker: string | null;
 }
 
 // ---- the daemon protocol (mirrors crates/overseer-proto) ---------------------------------------------
@@ -316,16 +335,86 @@ export interface JobRecord {
   note: string | null;
 }
 
+/** Whether the installer created the account the daemon runs as; `unknown` means there is no install record. */
+export type AccountOrigin = 'created' | 'existing' | 'unknown';
+
+/** The account and group the daemon runs as, and who may call it. */
+export interface AccountInfo {
+  user: string;
+  uid: number;
+  group: string;
+  groups: string[];
+  origin: AccountOrigin;
+  allowed_users: string[];
+  allowed_groups: string[];
+  /** The account before the last switch. It is left on the host; Overseer never removes an account on its own. */
+  previous?: { user: string; origin: AccountOrigin } | null;
+  /** Something to know about the last change, for example that a switch was undone. */
+  note?: string | null;
+}
+
+/** Which account the daemon should run as: one that exists, or a new dedicated one (a group of the same name is made too). */
+export type AccountSpec = { mode: 'existing'; user: string } | { mode: 'create'; name: string };
+
 export interface StatusInfo {
   daemon_version: string;
   protocol: number;
   host: string;
-  engine: string | null;
   held: boolean;
   running: JobRecord | null;
+  /** Absent from an older daemon. */
+  account?: AccountInfo | null;
+  /** What this daemon can do beyond the base protocol, e.g. `schedule-preview/1`. Absent from an older daemon. */
+  features?: string[];
 }
 
 export type ApplyScope = { kind: 'all' } | { kind: 'packages'; names: string[] };
+
+/** A stage one update run may leave out (the daemon accepts exactly these; package refresh, upgrade and cache clean always run). */
+export type SkipStage = 'autoremove' | 'rc-purge' | 'snap-refresh' | 'snap-prune' | 'firmware';
+
+/** How one run differs from the default (a full upgrade, every stage the policy allows, the whole cache cleared). Defaults are omitted. */
+export interface RunOptions {
+  safe_upgrade?: boolean;
+  autoclean?: boolean;
+  skip?: SkipStage[];
+}
+
+export type UpgradeMode = 'full' | 'safe';
+export type CacheClean = 'all' | 'obsolete';
+
+/** An application held at the version it had when it was locked. `version` and `since` are filled in by the host. */
+export interface PackageLock {
+  package: string;
+  version?: string;
+  since?: string;
+}
+
+/** What the app manages on one device (saved in a block of the host's policy file): how every run behaves, and the locks. */
+export interface UpdateSettings {
+  upgrade_mode: UpgradeMode;
+  cache_clean: CacheClean;
+  skip: SkipStage[];
+  locks: PackageLock[];
+}
+
+/** Whether one package is installed on a device: `installed` is its version, or null when it is not installed (or unknown to apt). */
+export interface PackageState {
+  package: string;
+  installed: string | null;
+}
+
+export interface SettingsInfo {
+  revision: string;
+  path: string;
+  exists: boolean;
+  managed: UpdateSettings;
+  /** What the file's own, hand-written rules set (shown, never edited here). */
+  file: { hold: string[]; skip: string[]; upgrade_mode?: UpgradeMode; cache_clean?: CacheClean };
+  locks_applied: string[];
+  writable: boolean;
+  note: string;
+}
 
 export type Operation =
   | { op: 'status' }
@@ -333,12 +422,15 @@ export type Operation =
   | { op: 'get_policy' }
   | { op: 'set_policy'; expect_revision: number; policy: Policy }
   | { op: 'busy' }
+  | { op: 'get_update_settings' }
+  | { op: 'set_update_settings'; expect_revision: string; settings: UpdateSettings }
+  | { op: 'get_package_states'; names: string[] }
   | { op: 'read_unit'; unit: string }
   | { op: 'set_override'; unit: string; settings: UnitSetting[] }
   | { op: 'remove_override'; unit: string }
-  | { op: 'plan' }
+  | { op: 'plan'; options?: RunOptions }
   | { op: 'verdict' }
-  | { op: 'apply'; scope: ApplyScope }
+  | { op: 'apply'; scope: ApplyScope; options?: RunOptions }
   | { op: 'restart_services'; units: string[] }
   | { op: 'reboot'; verdict_id: string }
   | { op: 'list_jobs'; limit?: number }
@@ -346,7 +438,10 @@ export type Operation =
   | { op: 'hold' }
   | { op: 'resume' }
   | { op: 'interrupt' }
-  | { op: 'service_control'; unit: string; action: ServiceAction };
+  | { op: 'service_control'; unit: string; action: ServiceAction }
+  | { op: 'set_access'; users: string[]; groups: string[] }
+  | { op: 'set_account'; account: AccountSpec }
+  | { op: 'schedule_dry_run'; target: ScheduleTarget; count?: number; from?: number };
 
 export type Reply =
   | { kind: 'status'; status: StatusInfo }
@@ -357,7 +452,12 @@ export type Reply =
   | { kind: 'job_log'; chunk: { lines: string[]; next: number; done: boolean } }
   | { kind: 'unit'; unit: UnitInfo }
   | { kind: 'policy'; revision: number; policy: Policy; hooks: string[]; problems: string[] }
+  | { kind: 'update_settings'; info: SettingsInfo }
+  | { kind: 'package_states'; states: PackageState[] }
   | { kind: 'busy'; items: BusyItemDto[]; blocking: boolean; on_busy: 'warn' | 'block' }
+  | { kind: 'account'; account: AccountInfo }
+  | { kind: 'switching'; user: string; restart_in_secs: number }
+  | { kind: 'schedule_preview'; preview: SchedulePreview }
   | { kind: 'done' };
 
 export type CallFailure =
@@ -482,9 +582,16 @@ export interface BundleInfo {
   signature: string;
 }
 
+/** Which account the daemon runs as. Always the person's choice: nothing is preselected and nothing is forced. `keep` is for
+ * updating an install that already records its account. */
+export type AccountChoice = { mode: 'existing'; user: string } | { mode: 'create'; name: string } | { mode: 'keep' };
+
 export interface InstallOptions {
-  install_engine: boolean;
+  account: AccountChoice;
   install_policy: boolean;
+  /** Besides the account the app signs in with (always allowed). */
+  allow_users?: string[];
+  allow_groups?: string[];
 }
 
 export interface InstallProgress {
@@ -563,4 +670,118 @@ export interface McpInfo {
   hosts_file: string;
   hosts: number;
   command: string;
+}
+
+// ---- schedules (SCH-1: preview only; mirrors crates/overseer-proto/src/schedule) ----
+
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/** `"HH:MM"`. */
+export type ClockTime = string;
+
+export type ScheduleRule =
+  | { kind: 'daily'; at: ClockTime[] }
+  | { kind: 'weekly'; on: Weekday[]; at: ClockTime[] }
+  | { kind: 'monthly'; days?: (number | 'last')[]; nth?: number | 'last'; weekday?: Weekday; at: ClockTime[] }
+  | { kind: 'once'; on: string; at: ClockTime[] }
+  | { kind: 'interval'; every_minutes: number; anchor: string };
+
+export interface ScheduleWindow {
+  from: ClockTime;
+  to: ClockTime;
+}
+
+export interface ScheduleBlackout {
+  from: string;
+  to: string;
+  why?: string;
+}
+
+export type OnRefused = 'stop' | 'continue';
+
+export type ScheduleStep =
+  | { kind: 'plan'; on_refused?: OnRefused }
+  | { kind: 'apply'; options?: RunOptions; on_refused?: OnRefused }
+  | { kind: 'restart_services'; on_refused?: OnRefused }
+  | { kind: 'reboot'; on_refused?: OnRefused }
+  | { kind: 'task'; id: string; on_refused?: OnRefused };
+
+export interface ScheduleLimits {
+  max_start_delay_minutes?: number;
+  max_runtime_minutes?: number;
+  max_reboots_per_7d?: number | null;
+  min_gap_minutes?: number;
+  pause_after_failures?: number;
+}
+
+export interface Schedule {
+  id: string;
+  title: string;
+  note?: string;
+  enabled?: boolean;
+  when: { tz: string; rule: ScheduleRule; jitter_secs?: number; window?: ScheduleWindow | null; blackouts?: ScheduleBlackout[] };
+  steps: ScheduleStep[];
+  limits?: ScheduleLimits;
+  missed?: { mode?: 'skip' | 'run_once_in_window' | 'run_once'; grace_minutes?: number };
+  /** Omitted: the default retry; `null`: none. */
+  retry?: { every_minutes: number; for_minutes: number } | null;
+}
+
+export type ScheduleTarget = { kind: 'candidate'; schedule: Schedule };
+
+export type FindingSeverity = 'error' | 'warning' | 'info';
+
+export interface ScheduleFinding {
+  severity: FindingSeverity;
+  code: string;
+  /** A JSON pointer into the document, `/when/rule/at/0`. */
+  path: string;
+  message: string;
+}
+
+export type RunNote =
+  | { kind: 'gap'; asked: string }
+  | { kind: 'fold' }
+  | { kind: 'merged'; with: string[] }
+  | { kind: 'jitter_clipped'; cap_secs: number; by: 'window' | 'next_run' }
+  | { kind: 'empty_window_day' };
+
+export interface PreviewRun {
+  kind: 'run';
+  slot: string;
+  weekday: Weekday;
+  local_due: string;
+  local_latest: string;
+  due: number;
+  latest: number;
+  utc_offset_secs: number;
+  zone_abbrev: string | null;
+  notes: RunNote[];
+}
+
+export interface PreviewSkip {
+  kind: 'skipped';
+  reason: 'blackout' | 'window';
+  first_slot: string;
+  last_slot: string;
+  count: number;
+  notes?: RunNote[];
+}
+
+export type PreviewItem = PreviewRun | PreviewSkip;
+
+export interface SchedulePreview {
+  valid: boolean;
+  computed_by: 'host' | 'local';
+  now: number;
+  from: number;
+  zone: { name: string; host_zone: string | null; source: 'system' | 'bundled' | 'none'; tzdata_version: string | null } | null;
+  sentence: string | null;
+  findings: ScheduleFinding[];
+  items: PreviewItem[];
+  runs: number;
+  more: boolean;
+  never_fires: { reason: 'rule_ended' | 'blackouts' | 'window' | 'search_limit'; message: string } | null;
+  search: { examined: number; days: number; stop: string };
+  content_hash: string | null;
 }

@@ -3,27 +3,14 @@
 // into a plain sentence and never throws into the UI.
 
 import { daemonCall, isCallFailure, protectionFor } from './api.ts';
-import type { BusyItemDto, CallFailure, JobRecord, Operation, PlanDoc, Policy, Protection, Reply, RestartDoc, StatusInfo, UnitInfo } from './types.ts';
+import { cleanRunOptions, isDefaultRunOptions } from './derive.ts';
+import { explain } from './explain.ts';
+import { appendCapped, drainJobLog } from './joblog.ts';
+import { readPackageStates } from './settingscopy.ts';
+import type { StatesRead } from './settingscopy.ts';
+import type { AccountSpec, BusyItemDto, CallFailure, JobRecord, Operation, PlanDoc, Policy, Protection, Reply, RestartDoc, RunOptions, SettingsInfo, StatusInfo, UnitInfo, UpdateSettings } from './types.ts';
 
 export type Availability = 'checking' | 'ready' | 'not_installed' | 'not_in_group' | 'daemon_stopped' | 'unreachable' | 'error';
-
-export function explain(f: CallFailure): string {
-  if (f.kind !== 'remote') return f.message;
-  switch (f.code) {
-    case 'busy':
-      return 'A job is already running on this host. Wait for it, or stop it.';
-    case 'held':
-      return 'The queue is held, so no new jobs start. Press Resume first.';
-    case 'stale':
-      return 'The restart verdict changed since you looked. It has been refreshed; review it and try again.';
-    case 'unavailable':
-      if (/Unknown option: --(plan|restart-report)/i.test(f.message)) return "The update tool on this host is an older version (2.x) that does not have the plan and restart checks the daemon relies on. Updates and restarts from this app need update-clean 3.x on the host; nothing was changed.";
-      if (/audit log/i.test(f.message)) return `${f.message}. Nothing was changed. Reinstall the daemon from this app: newer versions keep the audit log in the daemon's own state directory.`;
-      return f.message;
-    default:
-      return f.message;
-  }
-}
 
 function toFailure(e: unknown): CallFailure {
   if (isCallFailure(e)) return e;
@@ -39,10 +26,20 @@ export class HostDaemon {
   jobs = $state<JobRecord[]>([]);
   selectedJob = $state<string | null>(null);
   log = $state<string[]>([]);
+  /** How many of the oldest lines were dropped from `log` because a job printed more than `LOG_CAP` lines. */
+  logDropped = $state(0);
   notice = $state<{ kind: 'error' | 'info'; text: string } | null>(null);
   working = $state(false);
   protection = $state<Record<string, Protection>>({});
   loadingPlan = $state(false);
+  /** This device's saved update settings (read from the host's policy file), or null before they were read or on a daemon too old to have them. */
+  settings = $state<SettingsInfo | null>(null);
+  /** Why the settings could not be read (a policy file with a typo, for example); empty when they could. */
+  settingsProblem = $state('');
+  /** False once the daemon answered that it does not know update settings: it needs updating. */
+  settingsSupported = $state(true);
+  /** How the next update run will differ from the default. The plan preview is read with the same options. */
+  runOptions = $state<RunOptions>({});
   /** The host's policy as the daemon holds it, or null before it was read (or on a daemon too old to have one). */
   policy = $state<{ revision: number; policy: Policy; hooks: string[]; problems: string[] } | null>(null);
   /** False once the daemon answered that it does not know policies: it needs updating. */
@@ -51,8 +48,17 @@ export class HostDaemon {
   busyNow = $state<{ items: BusyItemDto[]; blocking: boolean; on_busy: 'warn' | 'block' } | null>(null);
 
   private logNext = 0;
+  /** Bumped whenever the log is reset, so a read that was already in flight cannot add its lines to the new one. */
+  private logGen = 0;
+  private pullChain: Promise<void> = Promise.resolve();
+  /** Bumped whenever the settings change under a read that may still be in flight, so an older answer never replaces a newer one. */
+  private settingsSeq = 0;
+  /** One per polling session: a loop from an earlier session stops by itself instead of running beside the new one. */
+  private pollGen = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private polling = false;
+  /** The options changed while the plan was being read: read it again when that finishes. */
+  private rereadPlan = false;
   /** How many panels want this host polled; polling stops when the last one lets go. */
   private holders = 0;
 
@@ -100,21 +106,46 @@ export class HostDaemon {
     }
   }
 
+  /** The plan request, carrying the run options only when they differ from the default. */
+  planOp(): Operation {
+    return isDefaultRunOptions(this.runOptions) ? { op: 'plan' } : { op: 'plan', options: cleanRunOptions(this.runOptions) };
+  }
+
+  /** The request for the whole update with the chosen options. */
+  applyAllOp(): Operation {
+    return isDefaultRunOptions(this.runOptions) ? { op: 'apply', scope: { kind: 'all' } } : { op: 'apply', scope: { kind: 'all' }, options: cleanRunOptions(this.runOptions) };
+  }
+
+  /** Change the options and read the plan again, so the list shows what this run would do. */
+  async setRunOptions(o: RunOptions): Promise<void> {
+    this.runOptions = cleanRunOptions(o);
+    if (this.loadingPlan) {
+      this.rereadPlan = true;
+      return;
+    }
+    await this.refreshHeavy();
+  }
+
   /** Slower: the plan and the restart verdict (the daemon runs the engine for both). */
   async refreshHeavy(): Promise<void> {
     if (this.availability !== 'ready' || this.loadingPlan) return;
     this.loadingPlan = true;
     try {
-      const [p, v] = await Promise.all([this.send({ op: 'plan' }), this.send({ op: 'verdict' })]);
+      const [p, v] = await Promise.all([this.send(this.planOp()), this.send({ op: 'verdict' })]);
       if (p.kind === 'plan') this.plan = p.doc;
       if (v.kind === 'verdict') this.verdict = { id: v.verdict_id, doc: v.doc };
       void this.loadPolicy();
+      void this.loadSettings();
     } catch (e) {
       const f = toFailure(e);
       this.fail(f);
       this.notice = { kind: 'error', text: explain(f) };
     } finally {
       this.loadingPlan = false;
+    }
+    if (this.rereadPlan) {
+      this.rereadPlan = false;
+      await this.refreshHeavy();
     }
   }
 
@@ -162,6 +193,59 @@ export class HostDaemon {
     }
   }
 
+  /** Read the device's update settings. A daemon that predates them answers `invalid`; that is remembered, not shown as an error. */
+  async loadSettings(): Promise<void> {
+    const seq = ++this.settingsSeq;
+    try {
+      const r = await this.send({ op: 'get_update_settings' });
+      if (seq !== this.settingsSeq) return;
+      if (r.kind === 'update_settings') {
+        this.settings = r.info;
+        this.settingsProblem = '';
+      }
+      this.settingsSupported = true;
+    } catch (e) {
+      if (seq !== this.settingsSeq) return;
+      const f = toFailure(e);
+      if (f.kind === 'remote' && f.code === 'invalid') this.settingsSupported = false;
+      else this.settingsProblem = explain(f);
+    }
+  }
+
+  /** A write the host confirmed (a save here, or a bulk run): show what it holds now, and ignore any older read still on its way. */
+  acceptSettings(info: SettingsInfo): void {
+    this.settingsSeq += 1;
+    this.settings = info;
+    this.settingsProblem = '';
+    this.settingsSupported = true;
+  }
+
+  /** Save the settings on the host. New locks are held at once. `stale` means the file changed since it was read. Never throws. */
+  async saveSettings(next: UpdateSettings): Promise<{ ok: boolean; error: string; stale: boolean }> {
+    if (!this.settings) return { ok: false, error: 'The settings have not been read yet.', stale: false };
+    try {
+      const r = await this.send({ op: 'set_update_settings', expect_revision: this.settings.revision, settings: next });
+      if (r.kind === 'update_settings') {
+        this.acceptSettings(r.info);
+        void this.refreshHeavy();
+        return { ok: true, error: '', stale: false };
+      }
+      return { ok: false, error: 'The daemon sent a reply this window does not understand.', stale: false };
+    } catch (e) {
+      const f = toFailure(e);
+      this.fail(f);
+      const stale = f.kind === 'remote' && f.code === 'stale';
+      if (stale) await this.loadSettings();
+      return { ok: false, error: stale ? 'The policy file changed on the host after you read it. It has been read again and your unsaved changes were discarded. Make them again if you still want them.' : explain(f), stale };
+    }
+  }
+
+  /** Which of these packages are installed here, and at what version (a read; nothing changes). An old daemon, or any failure,
+   * answers `states: null` with a reason: the caller says "not checked" and never drops anything silently. Never throws. */
+  getPackageStates(names: string[]): Promise<StatesRead> {
+    return readPackageStates((h, op) => daemonCall(h, op), this.hostId, names);
+  }
+
   /** Just the busy report, for the moment before a reboot or restart is confirmed. */
   async loadBusy(): Promise<void> {
     try {
@@ -186,7 +270,34 @@ export class HostDaemon {
     } catch (e) {
       const f = toFailure(e);
       this.fail(f);
-      return { ok: false, error: explain(f), stale: f.kind === 'remote' && f.code === 'stale' };
+      return { ok: false, error: explain(f, 'policy'), stale: f.kind === 'remote' && f.code === 'stale' };
+    }
+  }
+
+  /** Replace who may call the daemon. Takes effect at once; never throws. */
+  async saveAccess(users: string[], groups: string[]): Promise<{ ok: boolean; error: string }> {
+    try {
+      const r = await this.send({ op: 'set_access', users, groups });
+      if (r.kind === 'account') {
+        if (this.status) this.status = { ...this.status, account: r.account };
+        return { ok: true, error: '' };
+      }
+      return { ok: false, error: 'The daemon sent a reply this window does not understand.' };
+    } catch (e) {
+      const f = toFailure(e);
+      return { ok: false, error: explain(f, 'other') };
+    }
+  }
+
+  /** Ask the daemon to run as another account. It restarts a few seconds later, so the connection drops: the polling picks
+   * it up again. Never throws. */
+  async switchAccount(account: AccountSpec): Promise<{ ok: boolean; error: string; user: string; seconds: number }> {
+    try {
+      const r = await this.send({ op: 'set_account', account });
+      if (r.kind === 'switching') return { ok: true, error: '', user: r.user, seconds: r.restart_in_secs };
+      return { ok: false, error: 'The daemon sent a reply this window does not understand.', user: '', seconds: 0 };
+    } catch (e) {
+      return { ok: false, error: explain(toFailure(e)), user: '', seconds: 0 };
     }
   }
 
@@ -206,21 +317,40 @@ export class HostDaemon {
   async selectJob(id: string): Promise<void> {
     this.selectedJob = id;
     this.log = [];
+    this.logDropped = 0;
     this.logNext = 0;
+    this.logGen += 1;
     await this.pullLog();
   }
 
-  private async pullLog(): Promise<void> {
+  /** Reads are queued one after another, so two callers (a click and a poll) never fetch the same lines twice. */
+  private pullLog(): Promise<void> {
+    const run = this.pullChain.then(() => this.drainLog());
+    this.pullChain = run;
+    return run;
+  }
+
+  /** Never throws. A reply for a job or a reset that is no longer current is dropped. */
+  private async drainLog(): Promise<void> {
     const id = this.selectedJob;
     if (!id) return;
+    const gen = this.logGen;
+    const current = () => this.selectedJob === id && this.logGen === gen;
     try {
-      const r = await this.send({ op: 'job_log', job_id: id, from: this.logNext });
-      if (r.kind === 'job_log' && this.selectedJob === id) {
-        if (r.chunk.lines.length) this.log = [...this.log, ...r.chunk.lines];
-        this.logNext = r.chunk.next;
-      }
+      await drainJobLog(
+        async (from) => {
+          const r = await this.send({ op: 'job_log', job_id: id, from });
+          return r.kind === 'job_log' ? r.chunk : null;
+        },
+        this.logNext,
+        current,
+        (lines, next) => {
+          this.logDropped += appendCapped(this.log, lines);
+          this.logNext = next;
+        },
+      );
     } catch (e) {
-      this.fail(toFailure(e));
+      if (current()) this.fail(toFailure(e));
     }
   }
 
@@ -229,13 +359,17 @@ export class HostDaemon {
     this.holders += 1;
     if (this.polling) return;
     this.polling = true;
+    const gen = ++this.pollGen;
+    const live = () => this.polling && gen === this.pollGen;
     const tick = async () => {
-      if (!this.polling) return;
+      if (!live()) return;
       await this.refreshLight();
       await this.pullLog();
+      if (!live()) return;
       const running = !!this.status?.running;
       const finishedNow = this.selectedJob !== null && this.jobs.find((j) => j.id === this.selectedJob)?.state !== 'running';
       if (!running && finishedNow) await this.pullLog();
+      if (!live()) return;
       this.timer = setTimeout(tick, running ? 1500 : 8000);
     };
     void (async () => {
@@ -248,6 +382,7 @@ export class HostDaemon {
     this.holders = Math.max(0, this.holders - 1);
     if (this.holders > 0) return;
     this.polling = false;
+    this.pollGen += 1;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }

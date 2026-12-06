@@ -1,0 +1,67 @@
+/* Design tokens: the only place a color, radius, size or shadow value is chosen.
+   Light is the default. A theme is a file that overrides some of these (see themes/dark.css and the README). */
+:root {
+  color-scheme: light dark;
+
+  /* palette (themed) */
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef1f5;
+  --border: #d9dfe7;
+  /* the edge of a control that must be found by its outline (inputs, switches): at least 3:1 against the surfaces it sits on */
+  --border-ctl: #738094;
+  --text: #17202b;
+  --muted: #5b6776;
+  --accent: #0b6bcb;
+  --accent-text: #ffffff;
+  --ok: #15793a;
+  --ok-bg: #e3f4e8;
+  --restart: #a15c00;
+  --restart-bg: #fdf0d9;
+  --updates: #0b5ea8;
+  --updates-bg: #e1effc;
+  --down: #b3261e;
+  --down-bg: #fbe5e3;
+  --loading: #5b6776;
+  --loading-bg: #e7ebf0;
+  --on-down: #ffffff;
+  --on-warn: #ffffff;
+  --scrim: rgb(0 0 0 / 50%);
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+  --shadow-modal: 0 12px 40px rgb(0 0 0 / 35%);
+  --ring: 0 0 0 1px var(--accent);
+
+  /* shape */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius: 10px;
+  --radius-pill: 999px;
+  --radius-round: 50%;
+
+  /* spacing scale (rem); one-off layout values may stay literal rem in a view file */
+  --sp-1: 0.25rem;
+  --sp-2: 0.4rem;
+  --sp-3: 0.6rem;
+  --sp-4: 0.8rem;
+  --sp-5: 1rem;
+  --sp-6: 1.4rem;
+  --sp-7: 2rem;
+
+  /* type */
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --fs-base: 15px;
+  --fs-2xs: 0.74rem;
+  --fs-xs: 0.8rem;
+  --fs-sm: 0.85rem;
+  --fs-md: 0.9rem;
+  --fs-ml: 0.95rem;
+  --fs-lg: 1rem;
+  --fs-xl: 1.3rem;
+  --lh: 1.45;
+  --fw-medium: 600;
+  --fw-bold: 700;
+
+  /* layering */
+  --z-sticky: 2;
+}

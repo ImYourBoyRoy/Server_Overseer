@@ -1,0 +1,50 @@
+/* Form controls. Bare controls are styled at zero specificity; add .field around a label + control for the stacked layout. */
+:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']), select, textarea) {
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-ctl);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+:where(textarea) {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  resize: vertical;
+}
+
+/* A label with its control underneath. */
+.field {
+  display: block;
+  margin-bottom: 0.7rem;
+  font-size: var(--fs-md);
+}
+.field > :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+  display: block;
+  width: 100%;
+  margin-top: var(--sp-1);
+}
+/* Without the gap below (inside a grid or flex row that has its own gap). */
+.field-flush {
+  margin-bottom: 0;
+}
+/* A checkbox or radio beside its text. */
+.field-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: var(--fs-md);
+}
+
+:where(fieldset) {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.6rem 0.8rem 0.8rem;
+  margin: 0 0 var(--sp-3);
+}
+:where(legend) {
+  padding: 0 var(--sp-2);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-md);
+}

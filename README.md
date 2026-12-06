@@ -3,13 +3,19 @@
 Keep a fleet of Linux servers updated, restarted safely and under control, from a laptop or a phone,
 without typing a sudo password for routine work, and without letting an AI agent hold one either.
 
-**Status (2026-12-01): working, not finished.** The daemon, the CLI and a Linux desktop app are built and tested:
+**Status (2026-12-04): working, not finished.** The daemon, the CLI and a Linux desktop app are built and tested:
 fleet overview, accounts (sudo passwords in the system keyring), updates, service and reboot control, rules and
-before/after-restart tasks, a device manager (add a server, push the daemon, uninstall) and tracked bulk actions (update,
-install the daemon, restart, shut down) with a parallel limit, a circuit breaker, wait-for-restart and run history. **The risky operations (bulk runs, restart, shutdown) have only been
-exercised against fakes, never on a real fleet, and the daemon is installed on one host.** Not built: the Rust
-update engine (the daemon drives the Python reference), signed device commands, held prompts, staged waves and rings,
-schedules, phone notifications, and apps for other platforms. An MCP gateway for AI agents (`overseer mcp`, with per-host
+before/after-restart tasks, a device manager (add a server, push the daemon, uninstall), a read-only cooling view of the hosts'
+fan controller (with guards before a long upgrade or a reboot), and tracked bulk actions (update, install the daemon,
+restart, shut down) with a parallel limit, a circuit breaker, wait-for-restart and run history. **The risky operations (bulk
+runs, restart, shutdown, the update run) have only been exercised against fakes and scripted hosts, never on a real fleet, and the
+daemon is installed on one host.** The daemon computes the update plan, the restart verdict and the update run itself, in Rust
+(`crates/overseer-engine`, checked against 138 scripted scenarios recorded from the former Python reference and on one real host, read-only); restarting
+service restarts and the reboot also run in the daemon (E3 of [docs/ENGINE_PORT.md](docs/ENGINE_PORT.md), built against fakes only), so nothing in the daemon or the app starts or looks for the host's `update-clean` (E4, 2026-12-06: the `--engine` option, the status line, the app probe's calls and the `sudo update-clean --restart` hints are gone; only the shared lock, log and policy file names remain). **The installer lets you
+choose the account the daemon runs as** (an existing one, or a new dedicated one) and never creates or changes an account otherwise. Both the account and who may call the daemon can be changed later from the CLI
+(`overseer account`, `overseer access`), MCP (always approved by a person) and the app, with a self-undoing account switch;
+see [deploy/README.md](deploy/README.md). An update run takes options (safe upgrade, cache clean mode, per-run stage skips), the same on `overseer plan`/`apply`, MCP and the app's Updates tab (D1, against fakes only). Each device also keeps saved update settings that every run follows, unattended ones too, and a list of locked applications (held at their installed version), in a marked block of its policy file (`overseer settings`, MCP read, and a card on the Updates tab; against fakes only). A device's settings and locks can be copied to other devices from the card or the fleet page, previewed per device and undoable (names only; each device stamps its own versions; docs/SETTINGS_COPY.md; against fakes only). **Schedule preview (SCH-1, 2026-12-06, against fakes only):** `overseer schedule preview --file schedule.json` (or `-` for stdin; `--count`, `--from`, `--zone`, `--local`) says in words what a draft schedule means and lists its next runs in the server's local time and in UTC, with warnings; the daemon answers it read-only from its own time zone data (`ScheduleDryRun`), `--local` computes on your computer instead. The app has a preview-only **Schedules** tab (builder or pasted document). Nothing is saved and nothing fires yet (`docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); time zones use `jiff` 1.1.0. Not built: saving and running schedules, a schedule builder that can be copied between servers,
+signed device commands, held prompts, staged waves and rings, phone notifications, and apps for other platforms. An MCP gateway for AI agents (`overseer mcp`, with per-host
 ask/auto approvals) is built but has not been tried with a real agent or host. See
 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the line-by-line status. Names are working names.
 
@@ -30,16 +36,17 @@ them, read-only. There is no web service. Read the full design in [docs/DESIGN.m
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | The design, decisions and phased plan. Start here. |
 | [docs/BUILD.md](docs/BUILD.md) | How every platform is built and cross-compiled, with evidence. |
-| `reference/update-clean-py/` | Python `update-clean` 3.0.0a1: the reference implementation and specification (stdlib only, Python 3.8+). Own [README](reference/update-clean-py/README.md), license (Apache-2.0) and docs. |
+| [`crates/overseer-engine/tests/golden/`](crates/overseer-engine/tests/golden/README.md) | Frozen golden vectors recorded from the former Python `update-clean` 3.0.0a1 (removed 2026-12-06; the project is Rust only). They are the conformance specification. |
+| [`legacy/update-clean-bash/`](legacy/update-clean-bash/README.md) | The owner's Bash `update-clean` 2.5.0, tracked for manual runs. Not part of the tool. |
 | `config/fleet.policy.example` | The fleet policy template (copy to the git-ignored `config/fleet.policy` for your own hosts) (per-host rules, protected packages, required services, graceful restart handlers). |
-| `tests/` | Tests pinning the fleet policy's meaning. |
-| [`crates/`](crates/) | **The daemon (S1)**: `overseer-proto` (typed operations), `overseer-exec` (root executor), `overseerd` (unprivileged front door), `overseer` (CLI and SSH bridge). Rust workspace, 98 tests. |
+| `crates/overseer-engine/tests/fleet_policy.rs` | Tests pinning the fleet policy's meaning. |
+| [`crates/`](crates/) | **The daemon (S1)**: `overseer-proto` (typed operations), `overseer-schedule` (schedule previews: calendar rules, time zones, DST, the plain-language sentence), `overseer-engine` (the update engine: plan, restart verdict and the update run itself), `overseer-exec` (root executor), `overseerd` (unprivileged front door), `overseer` (CLI and SSH bridge). Rust workspace, 175 tests. |
 | [`deploy/`](deploy/README.md) | systemd units, `install.sh` / `uninstall.sh` (with `--dry-run`), and `build-bundle.sh` for the static x86_64 bundle. |
-| [`app/`](app/README.md) | **The desktop app** (Tauri 2 + Svelte 5, Linux): fleet overview, accounts, per-host updates, services, ports, containers, VMs, rules and bulk actions. |
+| [`app/`](app/README.md) | **The desktop app** (Tauri 2 + Svelte 5, Linux): fleet overview, accounts, per-host updates, services, ports, containers, VMs, rules, bulk actions and a read-only cooling view (temperatures and fans from each host's existing fan controller, with warnings before long operations and a reboot refusal during a thermal alarm). |
 | `spike/` | The throwaway build test (cross-compile matrix and a one-line Tauri app). Evidence for `docs/BUILD.md`, not the product. |
 | `contract/` | Home of the extracted JSON schemas and golden vectors (phase P0, not started). |
 | `scripts/` | `check-private.sh`: scans what git would publish for the owner's private values (see below). |
-| `.github/workflows/` | CI: Rust, frontend and Python tests, formatting and lint, and the privacy scan. |
+| `.github/workflows/` | CI: Rust and frontend tests, formatting and lint, and the privacy scan. |
 | `docs/rollouts/` | Dated records of real-host runs. First: your own, kept private (see `docs/rollouts/README.md`). |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents (`CLAUDE.md` imports it). |
 
@@ -65,23 +72,35 @@ scripts/check-private.sh
 It scans everything git would commit and exits non-zero on any match. CI runs it with the generic checks
 (private keys, tokens, home-directory paths) only, since your private terms are not in the repository.
 
-## Try the reference implementation
+## Try the engine (read-only)
 
-Requirements: Python 3.8 or newer; nothing to install.
+Requirements: a Rust toolchain. Nothing is installed or changed on the machine.
 
 ```bash
-# Tests (about 3 seconds)
-python3 -m unittest discover -s tests -p "test_fleet_policy.py"
-python3 -m unittest discover -s reference/update-clean-py/tests
-
-# Read-only: see what the fleet policy applies to a host
-PYTHONPATH=reference/update-clean-py/src python3 -m update_clean --show-policy \
-  --policy config/fleet.policy --host spare
+cargo test --workspace                     # the whole daemon, engine and conformance vectors, against fakes
+cargo run -q -p overseer -- schedule preview --local --file config/schedule.example.json   # a draft schedule in words plus its next runs (read-only, computed here)
+cargo run -q -p overseer-engine -- plan    # what a full update would install on this machine (read-only)
+cargo run -q -p overseer-engine -- verdict # whether a restart or reboot is needed (read-only)
 ```
 
-Anything that changes a real machine (`--yes`, `--restart`) is **not** part of trying it out. See
-`reference/update-clean-py/README.md` and the rollout record before running those, and note that
-deploying to a host needs the owner's explicit approval (see [AGENTS.md](AGENTS.md)).
+Representative output of the schedule preview (abridged: the notes and the content-hash line are left out; run on 2026-12-06 with `--from 2026-12-04T12:00:00Z --now 2026-12-04T12:00:00Z --count 4`;
+exit status 0 when the document is valid, 1 when it has an error finding, and `--json` prints the whole reply):
+
+```
+Nightly updates (nightly-updates): valid
+Every Tuesday and Thursday around 03:30 (up to 20 minutes later), America/Chicago, only between 02:00 and 05:00. It checks for updates (read-only), installs updates, and restarts services that run old code. If the server was off, it catches up once, inside the window, within 3 hours. Skips 24 to 26 December.
+Time zone data: system 2026f (computed here, not by the server)
+
+Next 4 runs after 2026-12-04 12:00:00Z
+   #  Local                           UTC
+   1  Tue 2026-12-08 03:30-03:50 CST  2026-12-08 09:30:00Z to 09:50:00Z
+   2  Thu 2026-12-10 03:30-03:50 CST  2026-12-10 09:30:00Z to 09:50:00Z
+   3  Tue 2026-12-15 03:30-03:50 CST  2026-12-15 09:30:00Z to 09:50:00Z
+   4  Thu 2026-12-17 03:30-03:50 CST  2026-12-17 09:30:00Z to 09:50:00Z
+```
+
+Anything that changes a real machine (update, restart, reboot) goes through the daemon and needs the owner's explicit approval for
+that host (see [AGENTS.md](AGENTS.md)).
 
 ## Relationship to Server_Manager
 
@@ -91,5 +110,4 @@ follows those rules for any action on a real host.
 
 ## License
 
-Not chosen yet for the Rust project. The reference implementation under `reference/update-clean-py/` is
-Apache-2.0 (see its `LICENSE`).
+Not chosen yet for the Rust project. (The removed Python reference was Apache-2.0; its copy is in git history and the owner's archive.)

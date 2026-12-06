@@ -1,6 +1,10 @@
 //! The operation handlers. Each one re-checks live system state before it acts: the typed request says
 //! what the client wants, this module decides whether that is allowed right now.
 
+mod accounts;
+mod restart;
+mod schedule;
+mod settings;
 mod tasks;
 
 use crate::config::Config;
@@ -10,15 +14,17 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use overseer_proto::{
     ApplyScope, ControllableUnit, ErrorCode, JobId, JobLogChunk, JobRecord, JobState, MAX_UNIT_TEXT, OVERRIDE_MARK, Operation, PackageName,
-    ProtectionLevel, Reply, ServiceAction, StatusInfo, UnitInfo, UnitName, UnitSetting, allowed_settings, parse_override, protection,
+    ProtectionLevel, Reply, RunOptions, ServiceAction, StatusInfo, UnitInfo, UnitSetting, allowed_settings, parse_override, protection,
     render_override, verdict_id,
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tasks::Planned;
+use tasks::{Builtin, Planned};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::time::Instant;
 
 #[derive(Debug)]
 pub struct Failure {
@@ -34,22 +40,38 @@ fn internal(e: impl std::fmt::Display) -> Failure {
     fail(ErrorCode::Internal, e.to_string())
 }
 
+/// How far a step that overran has been asked to stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ladder {
+    Running,
+    Interrupted,
+    Terminated,
+}
+
 struct Running {
     record: JobRecord,
     pgid: Option<i32>,
     interrupt: bool,
+    /// The run lock a restart or reboot holds for its whole job (released when the job ends, however it ends).
+    run_lock: Option<overseer_engine::lock::RunLock>,
 }
 
 #[derive(Default)]
 struct Inner {
     running: Option<Running>,
     draining: bool,
+    /// A change to the update settings is being applied.
+    settings_busy: bool,
 }
 
 pub struct Executor {
     pub(crate) cfg: Config,
     store: JobStore,
     inner: Mutex<Inner>,
+    /// Computes the plan and the restart verdict, and runs the update itself, in this process.
+    native: overseer_engine::Engine,
+    /// Time-zone data for schedule previews: the system directory when it has data, else the bundled copy.
+    zones: Arc<overseer_schedule::JiffZones>,
 }
 
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -70,32 +92,44 @@ fn simulated(output: &str, prefix: &str) -> Vec<String> {
 }
 
 impl Executor {
+    /// An executor that reads the real machine, with the policy at its system location.
     pub fn new(cfg: Config) -> std::io::Result<Arc<Self>> {
+        let native = overseer_engine::Engine::with_executor(
+            Arc::new(overseer_engine::SystemHost::with_timeout(cfg.probe_timeout)),
+            cfg.policy_file.clone(), // the file the settings are written to is the file the engine reads
+        );
+        Self::with_engine(cfg, native)
+    }
+
+    /// An executor with its own engine: a different policy file, or (in tests) a stand-in host.
+    pub fn with_engine(cfg: Config, native: overseer_engine::Engine) -> std::io::Result<Arc<Self>> {
         let store = JobStore::open(&cfg.state_dir)?;
         store.recover();
-        Ok(Arc::new(Self { cfg, store, inner: Mutex::new(Inner::default()) }))
+        let zones = Arc::new(overseer_schedule::JiffZones::system_then_bundled(&cfg.zoneinfo_dir).with_host_zone(cfg.host_zone.clone()));
+        Ok(Arc::new(Self { cfg, store, inner: Mutex::new(Inner::default()), native, zones }))
     }
 
     pub async fn handle(self: &Arc<Self>, who: &str, op: Operation) -> Result<Reply, Failure> {
         match op {
             Operation::Status {} => Ok(Reply::Status { status: self.status().await }),
-            Operation::Plan {} => {
-                let (doc, exit) = self.plan_json().await?;
+            Operation::Plan { options } => {
+                let (doc, exit) = self.plan_json(&options).await?;
                 Ok(Reply::Plan { doc, exit })
             }
             Operation::Verdict {} => {
                 let doc = self.verdict_json().await?;
                 Ok(Reply::Verdict { verdict_id: verdict_id(&doc), doc })
             }
-            Operation::Apply { scope } => self.apply(who, scope).await,
+            Operation::Apply { scope, options } => self.apply(who, scope, options).await,
             Operation::RestartServices { units } => self.restart_services(who, units).await,
             Operation::Reboot { verdict_id: wanted } => self.reboot(who, &wanted).await,
             Operation::Shutdown { host } => self.shutdown(who, &host).await,
             Operation::ListJobs { limit } => Ok(Reply::Jobs { jobs: self.store.list(limit.unwrap_or(20).clamp(1, 100) as usize) }),
             Operation::JobLog { job_id, from } => {
                 let record = self.store.get(&job_id).ok_or_else(|| fail(ErrorCode::Refused, "unknown job"))?;
-                let (lines, next) = self.store.read_log(&job_id, from);
-                Ok(Reply::JobLog { chunk: JobLogChunk { lines, next, done: record.state != JobState::Running } })
+                // `done` means nothing more will ever come: the job is over and this chunk reaches the end of its log.
+                let (lines, next, more) = self.store.read_log(&job_id, from);
+                Ok(Reply::JobLog { chunk: JobLogChunk { lines, next, done: record.state != JobState::Running && !more } })
             }
             Operation::Hold {} => {
                 self.store.set_held(true).map_err(internal)?;
@@ -111,47 +145,58 @@ impl Executor {
             Operation::SetOverride { unit, settings } => self.set_override(&unit, &settings).await,
             Operation::RemoveOverride { unit } => self.remove_override(&unit).await,
             Operation::GetPolicy {} => Ok(self.get_policy()),
+            Operation::GetUpdateSettings {} => self.get_update_settings().await,
+            Operation::GetPackageStates { names } => self.get_package_states(names).await,
+            Operation::SetUpdateSettings { expect_revision, settings } => self.set_update_settings(expect_revision, settings).await,
             Operation::SetPolicy { expect_revision, policy } => self.set_policy(who, expect_revision, policy),
             Operation::Busy {} => Ok(self.busy_reply().await),
+            Operation::SetAccess { users, groups } => self.set_access(who, users, groups),
+            Operation::SetAccount { account } => self.set_account(who, account).await,
+            Operation::ScheduleDryRun { target, count, from } => self.schedule_dry_run(target, count, from).await,
         }
     }
 
     // ---- read-only -------------------------------------------------------------------------------
 
     async fn status(&self) -> StatusInfo {
-        let engine = run::capture(&self.cfg.engine, &["--version".into()], Duration::from_secs(10))
-            .await
-            .ok()
-            .filter(|c| c.code == 0)
-            .map(|c| first_line(&c.stdout));
         let running = lock(&self.inner).running.as_ref().map(|r| r.record.clone());
         StatusInfo {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: overseer_proto::PROTOCOL_VERSION,
             host: host_name(),
-            engine,
             held: self.store.held(),
             running,
+            account: self.account_info().map(Box::new),
+            features: vec!["schedule-preview/1".to_string()],
         }
     }
 
-    async fn engine_json(&self, args: &[&str], ok_codes: &[i32]) -> Result<(Value, i32), Failure> {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let out = run::capture(&self.cfg.engine, &args, self.cfg.probe_timeout).await.map_err(|e| fail(ErrorCode::Unavailable, e))?;
-        if !ok_codes.contains(&out.code) {
-            return Err(fail(ErrorCode::Unavailable, format!("the update engine exited {}: {}", out.code, first_line(&out.stderr))));
+    /// Run a read-only engine computation off the async threads. The engine's own commands each have a time limit;
+    /// this bounds the whole computation (a plan runs several of them one after another).
+    async fn native<T: Send + 'static>(
+        &self,
+        what: &str,
+        work: impl FnOnce(overseer_engine::Engine) -> Result<T, overseer_engine::EngineError> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let engine = self.native.clone();
+        let limit = self.cfg.probe_timeout * 4;
+        match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || work(engine))).await {
+            Err(_) => Err(fail(ErrorCode::Unavailable, format!("the update engine did not finish the {what} in {} s", limit.as_secs()))),
+            Ok(Err(e)) => Err(internal(format!("the update engine failed while computing the {what}: {e}"))),
+            Ok(Ok(Err(e))) => {
+                Err(fail(ErrorCode::Unavailable, format!("the update engine could not compute the {what}: {}", first_line(&e.to_string()))))
+            }
+            Ok(Ok(Ok(v))) => Ok(v),
         }
-        let doc: Value =
-            serde_json::from_str(&out.stdout).map_err(|_| fail(ErrorCode::Unavailable, "the update engine did not return JSON"))?;
-        Ok((doc, out.code))
     }
 
-    async fn plan_json(&self) -> Result<(Value, i32), Failure> {
-        self.engine_json(&["--plan", "--json"], &[0, 10]).await
+    async fn plan_json(&self, options: &RunOptions) -> Result<(Value, i32), Failure> {
+        let opts = overseer_engine::PlanOptions { full: !options.safe_upgrade, skip: options.skip_names() };
+        self.native("plan", move |e| e.plan(&opts)).await
     }
 
     async fn verdict_json(&self) -> Result<Value, Failure> {
-        Ok(self.engine_json(&["--restart-report", "--json"], &[0, 11, 12]).await?.0)
+        Ok(self.native("restart verdict", |e| e.verdict()).await?.0)
     }
 
     // ---- job lifecycle ---------------------------------------------------------------------------
@@ -168,6 +213,9 @@ impl Executor {
         if inner.running.is_some() {
             return Err(fail(ErrorCode::Busy, "a job is already running"));
         }
+        if inner.settings_busy {
+            return Err(fail(ErrorCode::Busy, "the update settings are being changed; try again in a moment"));
+        }
         let record = JobRecord {
             id: self.store.new_id(),
             summary,
@@ -180,14 +228,14 @@ impl Executor {
         };
         self.store.save(&record).map_err(internal)?;
         let id = record.id.clone();
-        inner.running = Some(Running { record, pgid: None, interrupt: false });
+        inner.running = Some(Running { record, pgid: None, interrupt: false, run_lock: None });
         Ok(id)
     }
 
     /// A job the executor starts for itself (after a reboot): it ignores a held queue, which only keeps clients out.
     fn begin_internal(&self, who: &str, summary: String) -> Option<JobId> {
         let mut inner = lock(&self.inner);
-        if inner.draining || inner.running.is_some() {
+        if inner.draining || inner.running.is_some() || inner.settings_busy {
             return None;
         }
         let record = JobRecord {
@@ -202,7 +250,7 @@ impl Executor {
         };
         self.store.save(&record).ok()?;
         let id = record.id.clone();
-        inner.running = Some(Running { record, pgid: None, interrupt: false });
+        inner.running = Some(Running { record, pgid: None, interrupt: false, run_lock: None });
         Some(id)
     }
 
@@ -241,6 +289,7 @@ impl Executor {
             }
             self.store.append_log(&id, &format!("$ {}", planned.step.label));
             let (code, outcome) = match &planned.builtin {
+                Some(Builtin::EngineApply(options)) => self.run_engine_apply(&id, options).await,
                 Some(b) => (None, self.run_builtin(&id, b).await),
                 None => self.run_command(&id, planned).await,
             };
@@ -288,35 +337,116 @@ impl Executor {
         .into_iter()
         .flatten()
         .collect();
-        let mut timed_out = false;
-        let status = match planned.timeout {
-            None => child.wait().await,
-            Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
-                Ok(s) => s,
-                Err(_) => {
-                    // Ask politely, never SIGKILL: the same rule as an interrupt.
+        // A step with a time limit gets the same ladder for a limit and for an interrupt: SIGINT, then SIGTERM one grace
+        // period later, then the job gives up waiting one grace period after that. Nothing is ever SIGKILLed: a hook that
+        // ignores both is left running (and collected when it ends), and the job fails with a note saying so.
+        let grace = self.cfg.grace;
+        let limit_at = planned.timeout.map(|l| Instant::now() + l);
+        let (mut stage, mut stage_at) = (Ladder::Running, Instant::now());
+        let mut interrupt_seen: Option<Instant> = None;
+        let (mut timed_out, mut abandoned) = (false, false);
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let status = loop {
+            tokio::select! {
+                s = child.wait() => break Some(s),
+                _ = tick.tick() => {}
+            }
+            let now = Instant::now();
+            if planned.timeout.is_some() && interrupt_seen.is_none() && self.interrupted() {
+                interrupt_seen = Some(now); // interrupt() sends the signals; this only starts the clock for giving up
+            }
+            let pgid = child.id().map(|p| Pid::from_raw(p as i32));
+            if interrupt_seen.is_some_and(|t| now >= t + grace * 2) {
+                abandoned = true;
+                break None;
+            }
+            match stage {
+                Ladder::Running if limit_at.is_some_and(|at| now >= at) => {
                     timed_out = true;
-                    self.store.append_log(id, "[time limit reached: asking it to stop]");
-                    if let Some(pid) = child.id() {
-                        let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGTERM);
+                    self.store.append_log(id, "[time limit reached: asking it to stop (SIGINT)]");
+                    if let Some(p) = pgid {
+                        let _ = killpg(p, Signal::SIGINT);
                     }
-                    child.wait().await
+                    (stage, stage_at) = (Ladder::Interrupted, now);
                 }
-            },
+                Ladder::Interrupted if now >= stage_at + grace => {
+                    self.store.append_log(id, "[still running after the grace period: SIGTERM sent]");
+                    if let Some(p) = pgid {
+                        let _ = killpg(p, Signal::SIGTERM);
+                    }
+                    (stage, stage_at) = (Ladder::Terminated, now);
+                }
+                Ladder::Terminated if now >= stage_at + grace => {
+                    abandoned = true;
+                    break None;
+                }
+                _ => {}
+            }
         };
+        if abandoned {
+            // Give up waiting, never kill. A reaper collects it whenever it does end, so no zombie is left behind.
+            let what = step.program.display().to_string();
+            self.store.append_log(
+                id,
+                &format!("[{what} did not stop after SIGINT and SIGTERM; it was left running, and Overseer never kills it]"),
+            );
+            for r in readers {
+                r.abort();
+            }
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            if let Some(r) = lock(&self.inner).running.as_mut() {
+                r.pgid = None;
+            }
+            return (
+                None,
+                Err(format!(
+                    "it did not stop after SIGINT and SIGTERM ({} s each) and was left running; nothing was killed",
+                    grace.as_secs()
+                )),
+            );
+        }
+        let status = status.and_then(Result::ok);
         for r in readers {
             let _ = r.await;
         }
         if let Some(r) = lock(&self.inner).running.as_mut() {
             r.pgid = None;
         }
-        let code = status.ok().and_then(|s| s.code());
+        let code = status.and_then(|s| s.code());
         self.store.append_log(id, &format!("[exit {}]", code.map_or("signal".to_string(), |c| c.to_string())));
         if timed_out {
-            return (code, Err("it did not finish in time".into()));
+            return (code, Err("it did not finish in time and was asked to stop (SIGINT, then SIGTERM)".into()));
         }
         let ok = code.is_some_and(|c| step.ok_codes.contains(&c));
         (code, if ok { Ok(()) } else { Err("did not succeed".into()) })
+    }
+
+    /// Run the update in the engine, on a blocking thread, with its output going into the job log line by line. An
+    /// interrupt reaches it the way it reaches any job: the process group of the command that is running gets SIGINT,
+    /// then SIGTERM after the grace period, and the engine stops before its next command. Nothing is SIGKILLed.
+    async fn run_engine_apply(self: &Arc<Self>, id: &JobId, options: &RunOptions) -> (Option<i32>, Result<(), String>) {
+        let engine = self.native.clone();
+        let mut opts = engine.apply_options();
+        opts.full = !options.safe_upgrade;
+        opts.clean_all_cache = !options.autoclean;
+        opts.skip = options.skip_names();
+        let control = JobControl { exec: Arc::clone(self), job: id.clone() };
+        let (logger, job) = (Arc::clone(self), id.clone());
+        let work = tokio::task::spawn_blocking(move || engine.apply(&opts, &control, &mut |line| logger.store.append_log(&job, line)));
+        match work.await {
+            Ok(Ok(outcome)) => {
+                self.store.append_log(id, &format!("[exit {}]", outcome.exit_code));
+                let code = Some(outcome.exit_code);
+                if outcome.exit_code == 0 { (code, Ok(())) } else { (code, Err(outcome.failure_note())) }
+            }
+            Ok(Err(e)) => {
+                self.store.append_log(id, &format!("[could not start: {}]", first_line(&e.to_string())));
+                (None, Err(format!("could not start the update: {}", first_line(&e.to_string()))))
+            }
+            Err(e) => (None, Err(format!("the update engine stopped unexpectedly: {e}"))),
+        }
     }
 
     fn finish(&self, id: &JobId, state: JobState, exit: Option<i32>, note: Option<String>) {
@@ -370,16 +500,29 @@ impl Executor {
 
     // ---- the mutating operations ----------------------------------------------------------------
 
-    async fn apply(self: &Arc<Self>, who: &str, scope: ApplyScope) -> Result<Reply, Failure> {
-        let id = self.begin(who, Operation::Apply { scope: scope.clone() }.summary())?;
+    async fn apply(self: &Arc<Self>, who: &str, scope: ApplyScope, options: RunOptions) -> Result<Reply, Failure> {
+        if matches!(scope, ApplyScope::All {}) {
+            // A policy file with a typo stops the update before a job exists, with the file and line in the message.
+            self.native("update policy", |e| e.load_policy().map(drop)).await?;
+            if !self.native.can_apply() {
+                return Err(fail(ErrorCode::Unavailable, "this executor was built without the update engine, so nothing was started"));
+            }
+        }
+        let id = self.begin(who, Operation::Apply { scope: scope.clone(), options: options.clone() }.summary())?;
         let step = match scope {
-            ApplyScope::All {} => Ok(Step {
-                program: self.cfg.engine.clone(),
-                args: vec!["--yes".into()],
-                ok_codes: vec![0, 11, 12],
-                label: "update-clean --yes".into(),
+            // The update runs inside this process, in the engine: no update tool is needed on the host.
+            ApplyScope::All {} => Ok(Planned {
+                step: Step {
+                    program: PathBuf::new(),
+                    args: vec![],
+                    ok_codes: vec![0],
+                    label: "update (built-in engine, unattended)".into(),
+                },
+                builtin: Some(Builtin::EngineApply(options)),
+                timeout: None,
+                soft: false,
             }),
-            ApplyScope::Packages { names } => self.packages_step(&names).await,
+            ApplyScope::Packages { names } => self.packages_step(&names).await.map(Planned::from),
         };
         match step {
             Ok(step) => Ok(self.start(id, vec![step])),
@@ -393,7 +536,7 @@ impl Executor {
     /// An individual update: only packages the current plan already lists, a simulation that removes
     /// nothing and touches nothing outside the plan, then the real install.
     async fn packages_step(&self, names: &[PackageName]) -> Result<Step, Failure> {
-        let (plan, _) = self.plan_json().await?;
+        let (plan, _) = self.plan_json(&RunOptions::default()).await?;
         let violations = plan.get("violations").and_then(Value::as_array).map_or(0, Vec::len);
         if violations > 0 {
             return Err(fail(ErrorCode::Refused, format!("the plan has {violations} policy violation(s); fix them first")));
@@ -441,57 +584,6 @@ impl Executor {
             ok_codes: vec![0],
             label: format!("apt-get install --only-upgrade {}", names.iter().map(PackageName::as_str).collect::<Vec<_>>().join(" ")),
         })
-    }
-
-    fn restartable(doc: &Value) -> Vec<String> {
-        let list = |k: &str| -> Vec<String> {
-            doc.pointer(&format!("/restart/{k}"))
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-                .unwrap_or_default()
-        };
-        let unsafe_units = list("unsafe_services");
-        list("services").into_iter().filter(|u| !unsafe_units.contains(u)).collect()
-    }
-
-    async fn restart_services(self: &Arc<Self>, who: &str, units: Vec<UnitName>) -> Result<Reply, Failure> {
-        self.guard_busy().await?;
-        let id = self.begin(who, Operation::RestartServices { units: units.clone() }.summary())?;
-        let step = async {
-            let doc = self.verdict_json().await?;
-            let restartable = Self::restartable(&doc);
-            if restartable.is_empty() {
-                return Err(fail(ErrorCode::Refused, "no service needs a restart"));
-            }
-            if units.is_empty() {
-                return Ok(Step {
-                    program: self.cfg.engine.clone(),
-                    args: vec!["--restart".into(), "services".into(), "--yes".into()],
-                    ok_codes: vec![0],
-                    label: "update-clean --restart services --yes".into(),
-                });
-            }
-            let not_ok: Vec<&str> = units.iter().map(UnitName::as_str).filter(|u| !restartable.iter().any(|r| r == u)).collect();
-            if !not_ok.is_empty() {
-                return Err(fail(ErrorCode::Refused, format!("not restartable right now: {}", not_ok.join(", "))));
-            }
-            let mut args = vec!["try-restart".to_string(), "--".to_string()];
-            args.extend(units.iter().map(|u| u.to_string()));
-            Ok(Step {
-                program: self.cfg.systemctl.clone(),
-                args,
-                ok_codes: vec![0],
-                label: format!("systemctl try-restart {}", units.iter().map(UnitName::as_str).collect::<Vec<_>>().join(" ")),
-            })
-        }
-        .await;
-        match step {
-            Ok(step) => Ok(self.start(id, vec![step])),
-            Err(f) => {
-                self.abort(&id);
-                Err(f)
-            }
-        }
     }
 
     /// One systemd verb on one unit. The blocklist is enforced here, so no client can bypass it.
@@ -739,45 +831,29 @@ impl Executor {
             }
         }
     }
+}
 
-    async fn reboot(self: &Arc<Self>, who: &str, wanted: &str) -> Result<Reply, Failure> {
-        self.guard_busy().await?;
-        let id = self.begin(who, Operation::Reboot { verdict_id: wanted.to_string() }.summary())?;
-        let check = async {
-            let doc = self.verdict_json().await?;
-            if verdict_id(&doc) != wanted {
-                return Err(fail(ErrorCode::Stale, "the restart verdict changed since you looked; review it again"));
-            }
-            if doc.pointer("/restart/action").and_then(Value::as_str) != Some("reboot") {
-                return Err(fail(ErrorCode::Refused, "no reboot is recommended"));
-            }
-            let blockers = doc.pointer("/restart/blockers").and_then(Value::as_array).map_or(0, Vec::len);
-            if blockers > 0 {
-                return Err(fail(ErrorCode::Refused, format!("a reboot is not safe: {blockers} blocker(s) in the verdict")));
-            }
-            Ok(())
+/// What the engine learns from the executor while a job runs: whether an interrupt was requested, and which process
+/// group to send it to.
+struct JobControl {
+    exec: Arc<Executor>,
+    job: JobId,
+}
+
+impl overseer_engine::Control for JobControl {
+    fn cancelled(&self) -> bool {
+        lock(&self.exec.inner).running.as_ref().is_some_and(|r| r.record.id == self.job && r.interrupt)
+    }
+
+    fn child_started(&self, pgid: i32) {
+        if let Some(r) = lock(&self.exec.inner).running.as_mut().filter(|r| r.record.id == self.job) {
+            r.pgid = Some(pgid);
         }
-        .await;
-        match check {
-            Ok(()) => {
-                let engine = Step {
-                    program: self.cfg.engine.clone(),
-                    args: vec!["--restart".into(), "reboot".into(), "--yes".into()],
-                    ok_codes: vec![0],
-                    label: "update-clean --restart reboot --yes".into(),
-                };
-                match self.reboot_plan(engine) {
-                    Ok(steps) => Ok(self.start(id, steps)),
-                    Err(f) => {
-                        self.abort(&id);
-                        Err(f)
-                    }
-                }
-            }
-            Err(f) => {
-                self.abort(&id);
-                Err(f)
-            }
+    }
+
+    fn child_finished(&self) {
+        if let Some(r) = lock(&self.exec.inner).running.as_mut().filter(|r| r.record.id == self.job) {
+            r.pgid = None;
         }
     }
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { openLink, webProbe } from './api.ts';
+  import { messageOf } from './bulkrun.ts';
   import { groupPorts, linksFor, listensOn, wellKnownPort } from './derive.ts';
   import Panel from './Panel.svelte';
   import type { Link } from './derive.ts';
@@ -37,9 +38,10 @@
       const found = await webProbe(hostId, targets.slice(0, 64));
       web = Object.fromEntries(found.map((w) => [`${w.addr}:${w.port}`, w]));
       checked = true;
-      notice = `Checked ${found.length} port(s): ${found.filter((w) => w.kind !== 'none').length} answer as web pages.`;
+      const webs = found.filter((w) => w.kind !== 'none').length;
+      notice = `Checked ${found.length} ${found.length === 1 ? 'port' : 'ports'}: ${webs} ${webs === 1 ? 'answers' : 'answer'} as ${webs === 1 ? 'a web page' : 'web pages'}.`;
     } catch (e) {
-      notice = String(e);
+      notice = messageOf(e);
     } finally {
       checking = false;
     }
@@ -70,138 +72,47 @@
     try {
       await openLink(url);
     } catch (e) {
-      notice = String(e);
+      notice = messageOf(e);
     }
   }
 </script>
 
 <Panel bare title="Listening ports" count={visible.length} hint="what this host is serving">
   {#snippet actions()}
-    <input class="search" type="search" placeholder="Port or program" aria-label="Find a port or program" bind:value={query} />
-    <button class="check" onclick={checkWeb} disabled={checking}>{checking ? 'Checking…' : checked ? 'Check again' : 'Find the web pages'}</button>
-    <label class="toggle"><input type="checkbox" bind:checked={showLocal} /> Include local-only ({rows.length - rows.filter((r) => r.scope === 'network').length})</label>
+    <input class="ports-search" type="search" placeholder="Port or program" aria-label="Find a port or program" bind:value={query} />
+    <button class="btn btn-quiet btn-sm fw-regular" onclick={checkWeb} disabled={checking}>{checking ? 'Checking…' : checked ? 'Check again' : 'Find the web pages'}</button>
+    <label class="muted small"><input type="checkbox" bind:checked={showLocal} /> Include local-only ({rows.length - rows.filter((r) => r.scope === 'network').length})</label>
   {/snippet}
   {#if visible.length === 0}
-    <p class="muted">{query ? `No port matches “${query}”.` : 'Nothing is listening for connections from other machines.'}</p>
+    <p class="muted small">{query ? `No port matches “${query}”.` : 'Nothing is listening for connections from other machines.'}</p>
   {:else}
-    <table>
-      <thead><tr><th>Port</th><th>Used by</th><th>Listens on</th><th>Reach it at</th></tr></thead>
+    <table class="tbl">
+      <thead><tr><th scope="col">Port</th><th scope="col">Used by</th><th scope="col">Listens on</th><th scope="col">Reach it at</th></tr></thead>
       <tbody>
         {#each visible as r (r.proto + r.port + (r.process ?? ''))}
           {@const links = linksFor(r.port, r.addresses.find((a) => a === '0.0.0.0' || a === '::') ?? r.addresses[0] ?? '', addresses)}
           <tr>
-            <td class="port">{r.port} <span class="proto">{r.proto}</span></td>
-            <td>{#if r.process}{r.process}{:else if wellKnownPort(r.port)}<span class="muted" title="A guess from the port number">{wellKnownPort(r.port)}?</span>{:else}<span class="muted">–</span>{/if}</td>
-            <td class="muted">{listensOn(r.addresses, r.scope)}</td>
-            <td class="links">
+            <td class="mono ports-port">{r.port} <span class="ports-proto">{r.proto}</span></td>
+            <td>{#if r.process}{r.process}{:else if wellKnownPort(r.port)}<span class="muted small" title="A guess from the port number">{wellKnownPort(r.port)}?</span>{:else}<span class="muted small">–</span>{/if}</td>
+            <td class="muted small">{listensOn(r.addresses, r.scope)}</td>
+            <td class="ports-links">
               {#each links.slice(0, 4) as l (l.address)}
                 {@const k = resolve(l, r.port)}
-                <span class="chip" class:web={k.state === 'web'}>
-                  <button class="copy" title="Copy {k.text}" onclick={() => copy(k.text)}>{k.text}</button>
-                  {#if k.url}<button class="open" title={k.state === 'web' ? 'Confirmed to answer as a web page' : 'Open in your browser (the web scheme is a guess from the port)'} onclick={() => open(k.url ?? '')}>{k.state === 'web' ? 'Open' : 'Open?'}</button>{/if}
-                  {#if k.state === 'not-web'}<span class="nw" title="Nothing answered as a web page">not web</span>{/if}
+                <span class="split-chip" class:tone-ok={k.state === 'web'}>
+                  <button class="mono" title="Copy {k.text}" onclick={() => copy(k.text)}>{k.text}</button>
+                  {#if k.url}<button class="is-primary" aria-label="Open {k.text} in your browser{k.state === 'web' ? '' : ' (a guess that it is a web page)'}" title={k.state === 'web' ? 'Confirmed to answer as a web page' : 'Open in your browser (the web scheme is a guess from the port)'} onclick={() => open(k.url ?? '')}>{k.state === 'web' ? 'Open' : 'Open (guess)'}</button>{/if}
+                  {#if k.state === 'not-web'}<span class="ports-nw" title="Nothing answered as a web page">not web</span>{/if}
                 </span>
               {/each}
-              {#if links.length > 4}<span class="muted">+{links.length - 4} more</span>{/if}
-              {#if links.length === 0}<span class="muted">–</span>{/if}
+              {#if links.length > 4}<span class="muted small">+{links.length - 4} more</span>{/if}
+              {#if links.length === 0}<span class="muted small">–</span>{/if}
             </td>
           </tr>
         {/each}
       </tbody>
     </table>
   {/if}
-  {#if notice}<p class="muted" role="status">{notice}</p>{/if}
-  {#if namesHidden}<p class="muted">Program names are hidden for other users' processes, so “Used by” shows what the port number usually means (marked ?). The Overseer daemon, which runs as root, shows the real names.</p>{/if}
-  <p class="muted">Links use this server's own addresses. {checked ? '“Open” is shown only for ports that answered as web pages. “Open?” is a guess from the port number.' : 'Press “Find the web pages” to check which ports really are web pages; until then “Open?” is a guess from the port number.'}</p>
+  {#if notice}<p class="muted small" role="status">{notice}</p>{/if}
+  {#if namesHidden}<p class="muted small">Program names are hidden for other users' processes, so “Used by” shows what the port number usually means (marked ?). The Overseer daemon, which runs as root, shows the real names.</p>{/if}
+  <p class="muted small">Links use this server's own addresses. {checked ? '“Open” is shown only for ports that answered as web pages. “Open (guess)” is a guess from the port number.' : 'Press “Find the web pages” to check which ports really are web pages; until then “Open (guess)” is a guess from the port number.'}</p>
 </Panel>
-
-<style>
-  .toggle {
-    font-size: 0.84rem;
-    color: var(--muted);
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.88rem;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 0.3rem 0.5rem;
-    border-bottom: 1px solid var(--border);
-    vertical-align: top;
-  }
-  th {
-    color: var(--muted);
-    font-weight: 600;
-  }
-  .port {
-    font-family: var(--mono);
-    font-weight: 600;
-  }
-  .muted {
-    color: var(--muted);
-    font-size: 0.84rem;
-  }
-  .links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
-  }
-  .chip {
-    display: inline-flex;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    overflow: hidden;
-  }
-  .chip button {
-    border: 0;
-    background: var(--surface-2);
-    padding: 0.15rem 0.5rem;
-    cursor: pointer;
-    font-size: 0.8rem;
-  }
-  .chip .copy {
-    font-family: var(--mono);
-  }
-  .proto {
-    color: var(--muted);
-    font-family: system-ui, sans-serif;
-    font-weight: 400;
-    font-size: 0.78rem;
-    margin-left: 0.3rem;
-  }
-  .search {
-    min-width: 9rem;
-    padding: 0.25rem 0.6rem;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-    font-size: 0.84rem;
-  }
-  .check {
-    padding: 0.25rem 0.7rem;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    cursor: pointer;
-    font-size: 0.82rem;
-  }
-  .chip.web {
-    border-color: var(--ok);
-  }
-  .nw {
-    padding: 0.15rem 0.5rem;
-    font-size: 0.74rem;
-    color: var(--muted);
-    background: var(--surface-2);
-  }
-  .chip .open {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-</style>

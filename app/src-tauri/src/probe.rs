@@ -1,11 +1,11 @@
 //! The read-only probe: connectivity tests per address, then one fixed script per host. Nothing here
-//! changes a machine. `update-clean --plan` and `--restart-report` are read-only by design (the reference
-//! tool's `--plan` "never changes the system, needs no root, and writes no log").
+//! changes a machine. It runs no update tool: what a plan or a restart verdict says comes from the daemon's own typed
+//! operations, never from this script.
 
 use crate::inventory::Host;
 use crate::ssh::{self, Failure, SshError};
+use overseer_proto::thermal::{ThermalReading, reading_from_status};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::{net::TcpStream, time::timeout};
@@ -14,7 +14,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const TCP_LIMIT: Duration = Duration::from_secs(3);
 
 /// Fixed, read-only. `apt-get -s` only simulates; `systemctl list-*`, `ss`, `docker ps` and `virsh list` only
-/// read. Sections are separated by `---NAME---` lines. 3.x hosts also report the structured plan and verdict.
+/// read. Sections are separated by `---NAME---` lines.
 pub const SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv hostname "$(hostname 2>/dev/null)"
@@ -31,9 +31,6 @@ if [ -n "$INST" ]; then kv upgradable "$(printf '%s\n' "$INST" | wc -l)"; else k
 kv root_used "$(df -P / | awk 'NR==2{print $5}')"
 kv mem_total_mb "$(awk '/MemTotal/{printf "%d",$2/1024}' /proc/meminfo)"
 kv mem_avail_mb "$(awk '/MemAvailable/{printf "%d",$2/1024}' /proc/meminfo)"
-UC=$(command -v update-clean 2>/dev/null)
-UCV=""
-if [ -n "$UC" ]; then UCV=$("$UC" --version 2>/dev/null | head -n 1); kv update_clean "$UCV"; fi
 echo '---DISKS---'; timeout 8 df -P -T -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs -x ramfs -x nsfs -x fuse.lxcfs -x cifs -x smb3 -x nfs -x nfs4 -x fuse.sshfs -x 9p 2>/dev/null | awk 'NR>1 && $1 !~ /^\/dev\/loop/ && !seen[$1]++ { m=$7; for (i=8;i<=NF;i++) m=m" "$i; if (m !~ /^\/(run|snap|sys|proc|dev|var\/lib\/(docker|snapd|kubelet|containers))/) print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" m }' | head -n 40
 echo '---UPDATES---'; [ -n "$INST" ] && printf '%s\n' "$INST"
 echo '---SERVICES---'; systemctl list-units --type=service --all --no-legend --plain --no-pager 2>/dev/null | head -n 600
@@ -56,11 +53,22 @@ IDLE=$(ps -eo args= 2>/dev/null | grep -c '[u]nattended-upgrade-sh')
 echo '---PROCS---'; ps -eo comm= 2>/dev/null | sort | uniq -c | sort -rn | awk -v idle="${IDLE:-0}" '{ if ($2 == "unattended-upgr") { $1 -= idle; $2 = "unattended-upgrade" } if ($1 > 0) print }' | head -n 80
 echo '---CPU---'; ps -eo pcpu=,comm= --sort=-pcpu 2>/dev/null | head -n 6
 echo '---SESSIONS---'; who 2>/dev/null | head -n 20 | while read -r u rest; do case "$u" in ''|*[!0-9]*) ;; *) n=$(getent passwd "$u" 2>/dev/null | cut -d: -f1); [ -n "$n" ] && u=$n ;; esac; echo "$u $rest"; done
-case "$UCV" in
-  "update-clean 3."*)
-    echo '---RESTART---'; "$UC" --restart-report --json 2>/dev/null
-    echo '---PLAN---'; "$UC" --plan --json 2>/dev/null ;;
-esac
+# The fan controller's status, read only: one GET of /api/status on this machine's own loopback (its other endpoints change
+# fan behaviour and are never called). Nothing is printed for a host that has no fan controller beyond what says so.
+FAN=$(systemctl list-unit-files --type=service --no-legend --plain --no-pager 2>/dev/null | awk '$1 ~ /fan-controller\.service$/ { print $1; exit }')
+LISTENING=$(ss -H -lnt 2>/dev/null | awk '$4 ~ /:9105$/ { print 1; exit }')
+echo '---THERMAL---'
+kv now "$(date +%s)"
+kv unit "$FAN"
+kv listening "${LISTENING:-0}"
+if [ -n "$FAN" ] || [ -n "$LISTENING" ]; then
+  if command -v curl >/dev/null 2>&1; then
+    BODY=$(curl -fsS --max-time 4 http://127.0.0.1:9105/api/status 2>/dev/null | head -c 20000)
+  else
+    BODY=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9105 && printf "GET /api/status HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && cat <&3' 2>/dev/null | head -c 20000 | sed '1,/^\r\{0,1\}$/d')
+  fi
+  if [ -n "$BODY" ]; then kv fetch ok; printf '%s\n' "$BODY"; else kv fetch failed; fi
+fi
 echo '---END---'
 exit 0
 "#;
@@ -79,7 +87,6 @@ pub struct Facts {
     pub root_used: String,
     pub mem_total_mb: Option<u32>,
     pub mem_avail_mb: Option<u32>,
-    pub update_clean: String,
     pub cores: Option<u32>,
 }
 
@@ -268,10 +275,8 @@ pub struct HostStatus {
     pub busy_cpu: Vec<CpuUse>,
     /// People logged in at a terminal or over SSH with a terminal (`who`).
     pub sessions: Vec<Session>,
-    /// `update-clean --restart-report --json`, 3.x hosts only.
-    pub restart: Option<Value>,
-    /// `update-clean --plan --json`, 3.x hosts only.
-    pub plan: Option<Value>,
+    /// The fan controller's status (read-only). `None` only when the probe did not report it at all.
+    pub thermal: Option<ThermalReading>,
     pub checked_at: u64,
 }
 
@@ -289,8 +294,7 @@ pub struct Parsed {
     pub procs: Vec<ProcCount>,
     pub busy_cpu: Vec<CpuUse>,
     pub sessions: Vec<Session>,
-    pub restart: Option<Value>,
-    pub plan: Option<Value>,
+    pub thermal: Option<ThermalReading>,
 }
 
 fn endpoint(addr: &str, port: u16) -> String {
@@ -530,13 +534,11 @@ pub fn parse(output: &str) -> Parsed {
             "root_used" => f.root_used = v.into(),
             "mem_total_mb" => f.mem_total_mb = v.parse().ok(),
             "mem_avail_mb" => f.mem_avail_mb = v.parse().ok(),
-            "update_clean" => f.update_clean = v.into(),
             "cores" => f.cores = v.parse().ok(),
             _ => {}
         }
     }
     let get = |k: &str| map.get(k).map(String::as_str).unwrap_or("");
-    let json = |k: &str| serde_json::from_str::<Value>(get(k).trim()).ok();
     Parsed {
         facts: f,
         updates: parse_updates(get("UPDATES")),
@@ -550,8 +552,38 @@ pub fn parse(output: &str) -> Parsed {
         procs: parse_procs(get("PROCS")),
         busy_cpu: parse_cpu(get("CPU")),
         sessions: parse_sessions(get("SESSIONS")),
-        restart: json("RESTART"),
-        plan: json("PLAN"),
+        thermal: parse_thermal(map.get("THERMAL").map(String::as_str)),
+    }
+}
+
+/// The `THERMAL` section: `now=` (the host's clock, so a skewed laptop clock cannot make a reading look old), `unit=`,
+/// `listening=`, `fetch=ok|failed`, then the status JSON. A host with no fan-controller unit and nothing listening on its
+/// port has no controller, which is not a fault.
+pub fn parse_thermal(section: Option<&str>) -> Option<ThermalReading> {
+    let text = section?;
+    let (mut now, mut unit, mut listening, mut fetch) = (None, "", false, "");
+    let mut body = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("now=") {
+            now = v.trim().parse::<i64>().ok();
+        } else if let Some(v) = line.strip_prefix("unit=") {
+            unit = v.trim();
+        } else if let Some(v) = line.strip_prefix("listening=") {
+            listening = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("fetch=") {
+            fetch = v.trim();
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    if unit.is_empty() && !listening {
+        return Some(ThermalReading::not_installed());
+    }
+    match (fetch, now) {
+        ("ok", Some(now)) => Some(reading_from_status(&body, now)),
+        ("ok", None) => Some(ThermalReading::down("the host did not report its clock, so the reading's age is unknown")),
+        _ => Some(ThermalReading::down("its status API on port 9105 did not answer")),
     }
 }
 
@@ -585,8 +617,7 @@ pub async fn probe_host(host: &Host) -> HostStatus {
                 procs: p.procs,
                 busy_cpu: p.busy_cpu,
                 sessions: p.sessions,
-                restart: p.restart,
-                plan: p.plan,
+                thermal: p.thermal,
                 checked_at,
             }
         }
@@ -609,8 +640,7 @@ pub async fn probe_host(host: &Host) -> HostStatus {
             procs: vec![],
             busy_cpu: vec![],
             sessions: vec![],
-            restart: None,
-            plan: None,
+            thermal: None,
             checked_at,
         },
     }
@@ -620,7 +650,7 @@ pub async fn probe_host(host: &Host) -> HostStatus {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "hostname=spare\nos=Ubuntu 26.04.1 LTS\nkernel=7.0.0-44-generic\nnewest_kernel=7.0.0-44-generic\nuptime_since=2026-11-27 21:25:00\nload=0.08 0.05 0.01\nreboot_required=0\nreboot_pkgs=\nupgradable=3\nroot_used=1%\nmem_total_mb=64000\nmem_avail_mb=60000\nupdate_clean=update-clean 3.0.0a1\n---UPDATES---\n---SERVICES---\n---RESTART---\n{\"restart\":{\"action\":\"none\",\"reasons\":[]}}\n---PLAN---\n{\"pending\":false,\"apt\":{\"upgrade\":[]}}\n---END---\n";
+    const SAMPLE: &str = "hostname=spare\nos=Ubuntu 26.04.1 LTS\nkernel=7.0.0-44-generic\nnewest_kernel=7.0.0-44-generic\nuptime_since=2026-11-27 21:25:00\nload=0.08 0.05 0.01\nreboot_required=0\nreboot_pkgs=\nupgradable=3\nroot_used=1%\nmem_total_mb=64000\nmem_avail_mb=60000\n---UPDATES---\n---SERVICES---\n---END---\n";
 
     // Trimmed from real output captured on the lab hosts.
     const UNITS: &str = "accounts-daemon.service                               loaded    active   running Accounts Service\nalsa-restore.service                                  loaded    active   exited  Save/Restore Sound Card State\nanacron.service                                       loaded    inactive dead    Run anacron jobs\napport-autoreport.service                             loaded    failed   failed  Process error reports when automatic reporting is enabled\n";
@@ -649,25 +679,13 @@ mod tests {
         assert!(!p.facts.reboot_required);
         assert_eq!(p.facts.upgradable, Some(3));
         assert_eq!(p.facts.mem_total_mb, Some(64000));
-        assert_eq!(p.restart.unwrap()["restart"]["action"], "none");
-        assert_eq!(p.plan.unwrap()["pending"], false);
     }
 
     #[test]
-    fn a_host_without_the_new_tool_has_facts_only() {
-        let p = parse(
-            "hostname=fileserver\nkernel=7.0.0-43-generic\nreboot_required=1\nreboot_pkgs=libc6 linux-base \nupdate_clean=update-clean 2.4.0\n---END---\n",
-        );
+    fn a_host_reports_facts_only_and_no_update_tool_output() {
+        let p = parse("hostname=fileserver\nkernel=7.0.0-43-generic\nreboot_required=1\nreboot_pkgs=libc6 linux-base \n---END---\n");
         assert!(p.facts.reboot_required);
         assert_eq!(p.facts.reboot_pkgs, vec!["libc6", "linux-base"]);
-        assert!(p.restart.is_none() && p.plan.is_none());
-    }
-
-    #[test]
-    fn broken_json_is_dropped_not_fatal() {
-        let p = parse("hostname=x\n---RESTART---\n{not json\n---PLAN---\n---END---\n");
-        assert_eq!(p.facts.hostname, "x");
-        assert!(p.restart.is_none());
     }
 
     #[test]
@@ -788,6 +806,7 @@ mod tests {
             "mv ",
             "--yes",
             "--restart reboot",
+            "update-clean",
             "sudo",
             "dpkg -i",
             "kill ",
@@ -805,6 +824,34 @@ mod tests {
         assert!(
             SCRIPT.contains("apt-get -s") && SCRIPT.contains("systemctl list-units") && SCRIPT.contains("virsh -c qemu:///system list")
         );
+    }
+
+    #[test]
+    fn the_probe_reads_the_fan_controller_with_one_get_and_never_posts() {
+        assert!(SCRIPT.contains("/api/status") && SCRIPT.contains("---THERMAL---"));
+        for banned in ["POST", "-X ", "--data", "/api/once", "/api/preset", "/api/restore-safe", "racadm", "ipmitool"] {
+            assert!(!SCRIPT.contains(banned), "probe script contains {banned:?}");
+        }
+    }
+
+    #[test]
+    fn the_thermal_section_distinguishes_no_controller_from_a_dead_one() {
+        use overseer_proto::thermal::ThermalState as S;
+        let state = |t: &str| parse_thermal(Some(t)).map(|r| r.state);
+        assert_eq!(state("now=1784810040\nunit=\nlistening=0\n"), Some(S::NotInstalled));
+        assert_eq!(state("now=1784810040\nunit=x-fan-controller.service\nlistening=0\nfetch=failed\n"), Some(S::Down));
+        assert_eq!(state("now=1784810040\nunit=\nlistening=1\nfetch=failed\n"), Some(S::Down));
+        assert_eq!(parse_thermal(None), None);
+        let ok = "now=1784810040\nunit=x-fan-controller.service\nlistening=1\nfetch=ok\n{\n  \"timestamp\": \"2026-07-23T06:34:00-06:00\",\n  \"mode\": \"critical\",\n  \"tier\": \"floor45\",\n  \"racadm_supported\": false,\n  \"metrics\": {\"cpu_c\": 90, \"cpus\": [], \"inlet_c\": 30, \"fans\": []}\n}\n";
+        let r = parse_thermal(Some(ok)).unwrap();
+        assert_eq!((r.state, r.racadm_supported, r.hottest.cpu_c), (S::Alarm, Some(false), Some(90)));
+        // the host's own clock decides staleness: a reading 10 minutes before the host's now is stale
+        let late = ok.replace("now=1784810040", "now=1784810640");
+        assert_eq!(parse_thermal(Some(&late)).unwrap().state, S::Stale);
+        // and a full probe carries it through
+        let p = parse("hostname=x\n---THERMAL---\nnow=1\nunit=\nlistening=0\n---END---\n");
+        assert_eq!(p.thermal.map(|t| t.state), Some(S::NotInstalled));
+        assert!(parse("hostname=x\n---END---\n").thermal.is_none());
     }
 
     #[test]
@@ -844,7 +891,7 @@ mod tests {
             let s = probe_host(&host).await;
             match &s.facts {
                 Some(f) => println!(
-                    "{:<12} OK | kernel {} | updates {} listed of {:?} | services {} ({} failed) | ports {} | containers {} | vms {} | uc {:?} | own addresses {:?}",
+                    "{:<12} OK | kernel {} | updates {} listed of {:?} | services {} ({} failed) | ports {} | containers {} | vms {} | own addresses {:?}",
                     host.id,
                     f.kernel,
                     s.updates.len(),
@@ -854,7 +901,6 @@ mod tests {
                     s.ports.len(),
                     s.containers.len(),
                     s.vms.len(),
-                    f.update_clean,
                     s.own_addresses.iter().map(|a| format!("{}={}", a.label, a.addr)).collect::<Vec<_>>()
                 ),
                 None => println!("{:<12} FAIL {:?}: {:?}", host.id, s.error_kind, s.error),

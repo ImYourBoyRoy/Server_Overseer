@@ -23,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9.42"
 overseer-proto = { path = "../../crates/overseer-proto" }
+overseer-schedule = { path = "../../crates/overseer-schedule" }
 tokio = { version = "1.54", features = ["process", "time", "net", "io-util", "rt", "macros", "sync"] }
 tauri-plugin-notification = "2.8.1"
 

@@ -1,0 +1,117 @@
+/* TaskRow.svelte: styles (class prefix `task-`). */
+.task {
+  list-style: none;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+/* A task that is turned off keeps full-contrast text (dimming it would fail the contrast rules); it is dashed on the
+   quiet background and says "Off" in words. */
+.task.task-off {
+  background: var(--surface-2);
+  border-style: dashed;
+}
+.task > .flex-row {
+  flex-wrap: wrap;
+}
+.task-title {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: var(--fw-medium);
+}
+.task-kind {
+  flex: none;
+  font-size: var(--fs-2xs);
+  padding: 0.05em 0.6em;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.task-order {
+  display: flex;
+  gap: 0.2rem;
+  flex: none;
+}
+.task-icon {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: var(--radius-xs);
+  width: 1.8rem;
+  height: 1.8rem;
+  cursor: pointer;
+}
+.task-icon.task-danger {
+  color: var(--down);
+}
+.task-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.task-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: end;
+}
+.task-fields label, .task-foot label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.task-fields label:has(input[type='number']) {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+}
+.task-grow {
+  flex: 1;
+  min-width: 14rem;
+}
+.task-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: end;
+}
+.task-foot label {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+}
+.task-help {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.task-by {
+  margin-left: auto;
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
+.task-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.task-input, .task-select, .task-textarea {
+  padding: 0.35rem 0.55rem;
+  min-width: 0;
+}
+.task-input[type='number'] {
+  width: 4.6rem;
+}
+.task-input[type='checkbox'] {
+  width: auto;
+}
+.task-link {
+  font-size: var(--fs-xs);
+}

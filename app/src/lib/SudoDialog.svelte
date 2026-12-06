@@ -24,6 +24,9 @@
     children?: Snippet;
   } = $props();
 
+  const uid = $props.id();
+  /** The progress box keeps the newest lines only. */
+  const MAX_LINES = 2000;
   let dialog = $state<HTMLDialogElement>();
   let password = $state('');
   let lines = $state<string[]>([]);
@@ -41,7 +44,7 @@
     let stop: (() => void) | undefined;
     let cancelled = false;
     void onInstallProgress((p) => {
-      if (p.host === hostId) lines = [...lines, p.line];
+      if (p.host === hostId) lines = [...lines, p.line].slice(-MAX_LINES);
     }).then((u) => (cancelled ? u() : (stop = u)));
     return () => {
       cancelled = true;
@@ -80,116 +83,29 @@
   }
 </script>
 
-<dialog bind:this={dialog} onclose={() => open && close()} aria-labelledby="sudo-title">
-  <h3 id="sudo-title">{title}</h3>
-  {#if children && phase === 'ready'}<div class="body">{@render children()}</div>{/if}
+<!-- Escape does not close it while the job runs: the job would carry on with nobody watching, and the next opening would show its old result. -->
+<dialog class="dialog sudo-dialog" bind:this={dialog} oncancel={(e) => { if (phase === 'running') e.preventDefault(); }} onclose={() => open && close()} aria-labelledby="sudo-title-{uid}">
+  <h3 class="dialog-title" id="sudo-title-{uid}">{title}</h3>
+  {#if children && phase === 'ready'}<div class="sudo-body">{@render children()}</div>{/if}
 
   {#if phase === 'ready'}
     <form onsubmit={(e) => { e.preventDefault(); if (password) void start(); }}>
-      <label>
+      <label class="field field-flush">
         Sudo password for the account the app signs in with
         <input type="password" bind:value={password} autocomplete="off" spellcheck="false" />
       </label>
-      <p class="muted">It is sent only to <code>sudo</code> on the server, over SSH, as the very first thing. It is not saved, not logged, and cleared from this form as soon as you press the button.</p>
-      <div class="buttons">
-        <button type="button" class="secondary" onclick={close}>Cancel</button>
-        <button type="submit" disabled={!password}>{runLabel}</button>
+      <p class="muted small">It is sent only to <code>sudo</code> on the server, over SSH, as the very first thing. It is not saved, not logged, and cleared from this form as soon as you press the button.</p>
+      <div class="btn-row end">
+        <button type="button" class="btn btn-secondary" onclick={close}>Cancel</button>
+        <button class="btn" type="submit" disabled={!password}>{runLabel}</button>
       </div>
     </form>
   {:else}
-    <textarea class="log" bind:this={logEl} readonly spellcheck="false" aria-label="Progress" value={lines.join('\n') || 'Starting…'}></textarea>
-    {#if phase === 'failed'}<p class="err" role="alert">{error}</p>{/if}
-    {#if phase === 'ok'}<p class="okmsg" role="status">Done.</p>{/if}
-    <div class="buttons">
-      <button type="button" onclick={close} disabled={phase === 'running'}>{phase === 'running' ? 'Working…' : phase === 'ok' ? 'Close' : 'Close'}</button>
+    <textarea class="sudo-log" bind:this={logEl} readonly spellcheck="false" aria-label="Progress" value={lines.join('\n') || 'Starting…'}></textarea>
+    {#if phase === 'failed'}<p class="banner tone-down" role="alert">{error}</p>{/if}
+    {#if phase === 'ok'}<p class="banner tone-ok" role="status">Done.</p>{/if}
+    <div class="btn-row end">
+      <button class="btn" type="button" onclick={close} disabled={phase === 'running'}>{phase === 'running' ? 'Working…' : 'Close'}</button>
     </div>
   {/if}
 </dialog>
-
-<style>
-  dialog {
-    width: min(40rem, 94vw);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--text);
-    padding: 1.2rem 1.3rem;
-    box-shadow: 0 12px 40px rgb(0 0 0 / 35%);
-  }
-  dialog::backdrop {
-    background: rgb(0 0 0 / 50%);
-  }
-  h3 {
-    margin: 0 0 0.6rem;
-  }
-  .body :global(p) {
-    margin: 0.4rem 0;
-  }
-  label {
-    display: block;
-    font-size: 0.9rem;
-  }
-  input {
-    display: block;
-    width: 100%;
-    margin-top: 0.3rem;
-    padding: 0.45rem 0.6rem;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-  }
-  .muted {
-    color: var(--muted);
-    font-size: 0.84rem;
-  }
-  .buttons {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.6rem;
-    margin-top: 1rem;
-  }
-  button {
-    padding: 0.45rem 1rem;
-    border-radius: 8px;
-    border: 1px solid var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button.secondary {
-    background: transparent;
-    color: var(--text);
-    border-color: var(--border);
-  }
-  button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  .log {
-    width: 100%;
-    height: 16rem;
-    resize: vertical;
-    padding: 0.6rem 0.7rem;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: 0.8rem;
-  }
-  .err {
-    color: var(--down);
-    background: var(--down-bg);
-    padding: 0.5rem 0.7rem;
-    border-radius: 8px;
-  }
-  .okmsg {
-    color: var(--ok);
-    background: var(--ok-bg);
-    padding: 0.5rem 0.7rem;
-    border-radius: 8px;
-  }
-</style>

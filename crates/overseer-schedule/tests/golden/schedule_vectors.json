@@ -1,0 +1,1187 @@
+[
+ {
+  "name": "row01_daily_utc",
+  "row": "1",
+  "note": "daily UTC",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-05T03:30:00Z",
+    "run:2026-12-06T03:30:00Z",
+    "run:2026-12-07T03:30:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row02_weekly_tue_thu_utc",
+  "row": "2",
+  "note": "weekly tue thu UTC",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "weekly",
+     "on": [
+      "tue",
+      "thu"
+     ],
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-08T03:30:00Z",
+    "run:2026-12-10T03:30:00Z",
+    "run:2026-12-15T03:30:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row03_sunday_on_the_dst_day_chicago",
+  "row": "3",
+  "note": "03:30 on the spring-forward Sunday exists (CDT)",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "weekly",
+     "on": [
+      "sun"
+     ],
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-08T08:30:00Z",
+    "run:2026-03-15T08:30:00Z"
+   ],
+   "codes": []
+  },
+  "from": "2026-03-07T00:00:00Z"
+ },
+ {
+  "name": "row04_spring_gap_chicago",
+  "row": "4",
+  "note": "02:30 does not exist; runs at the transition",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-08T08:00:00Z",
+    "run:2026-03-09T07:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2026-03-07T12:00:00Z"
+ },
+ {
+  "name": "row05_fall_overlap_chicago",
+  "row": "5",
+  "note": "01:30 happens twice; runs once at the first",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "01:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-11-01T06:30:00Z",
+    "run:2026-11-02T07:30:00Z",
+    "run:2026-11-03T07:30:00Z"
+   ],
+   "codes": [
+    "fold_slot"
+   ]
+  },
+  "from": "2026-10-31T12:00:00Z"
+ },
+ {
+  "name": "row06_spring_gap_london",
+  "row": "6",
+  "note": "London spring gap",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Europe/London",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "01:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-29T01:00:00Z",
+    "run:2026-03-30T00:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2026-03-28T12:00:00Z"
+ },
+ {
+  "name": "row07_fall_overlap_london",
+  "row": "7",
+  "note": "London autumn overlap",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Europe/London",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "01:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-10-25T00:30:00Z",
+    "run:2026-10-26T01:30:00Z"
+   ],
+   "codes": [
+    "fold_slot"
+   ]
+  },
+  "from": "2026-10-24T12:00:00Z"
+ },
+ {
+  "name": "row08_two_times_collapse_chicago",
+  "row": "8",
+  "note": "two times collapse to one instant in the gap",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:15",
+      "02:45"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-08T08:00:00Z",
+    "run:2026-03-09T07:15:00Z",
+    "run:2026-03-09T07:45:00Z"
+   ],
+   "codes": [
+    "gap_slot",
+    "merged_slots"
+   ]
+  },
+  "from": "2026-03-07T12:00:00Z"
+ },
+ {
+  "name": "row09_monthly_last_day_leap",
+  "row": "9",
+  "note": "last day of month, leap February",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "monthly",
+     "days": [
+      "last"
+     ],
+     "at": [
+      "23:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2028-02-29T23:30:00Z",
+    "run:2028-03-31T23:30:00Z",
+    "run:2028-04-30T23:30:00Z"
+   ],
+   "codes": []
+  },
+  "from": "2028-01-31T23:31:00Z"
+ },
+ {
+  "name": "row10_monthly_1st_and_15th",
+  "row": "10",
+  "note": "1st and 15th",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "monthly",
+     "days": [
+      1,
+      15
+     ],
+     "at": [
+      "04:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-15T04:00:00Z",
+    "run:2027-01-01T04:00:00Z",
+    "run:2027-01-15T04:00:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row11_monthly_first_sunday",
+  "row": "11",
+  "note": "first Sunday",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "monthly",
+     "nth": 1,
+     "weekday": "sun",
+     "at": [
+      "05:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-06T05:00:00Z",
+    "run:2027-01-03T05:00:00Z",
+    "run:2027-02-07T05:00:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row12a_once_then_nothing",
+  "row": "12",
+  "note": "a one-time schedule lists its one run",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-24",
+     "at": [
+      "22:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-24T22:00:00Z"
+   ],
+   "codes": []
+  },
+  "needs_now": true
+ },
+ {
+  "name": "row12b_once_after_it_fired",
+  "row": "12",
+  "note": "after the one run there is nothing",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-24",
+     "at": [
+      "22:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [],
+   "codes": [
+    "never_fires"
+   ],
+   "never_fires": "rule_ended"
+  },
+  "from": "2026-12-25T00:00:00Z",
+  "needs_now": true
+ },
+ {
+  "name": "row13_interval_counts_elapsed_time",
+  "row": "13",
+  "note": "every 6 hours across the spring-forward change",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "interval",
+     "every_minutes": 360,
+     "anchor": "2026-03-07T22:00"
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 4,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-08T10:00:00Z",
+    "run:2026-03-08T16:00:00Z",
+    "run:2026-03-08T22:00:00Z",
+    "run:2026-03-09T04:00:00Z"
+   ],
+   "codes": []
+  },
+  "from": "2026-03-08T07:00:00Z"
+ },
+ {
+  "name": "row13b_far_anchor",
+  "row": "13",
+  "note": "an anchor in 2000 is computed, not walked",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "interval",
+     "every_minutes": 60,
+     "anchor": "2000-01-01T00:00"
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-04T13:00:00Z",
+    "run:2026-12-04T14:00:00Z",
+    "run:2026-12-04T15:00:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row14_blackout_folded_and_skipped",
+  "row": "14",
+  "note": "three blacked-out days fold into one item",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": [
+     {
+      "from": "2026-12-24",
+      "to": "2026-12-26",
+      "why": "holiday freeze"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "skip:blackout:2026-12-24T03:30:2026-12-26T03:30:3",
+    "run:2026-12-27T03:30:00Z",
+    "run:2026-12-28T03:30:00Z"
+   ],
+   "codes": []
+  },
+  "from": "2026-12-23T12:00:00Z"
+ },
+ {
+  "name": "row15_jitter_is_capped_by_the_window",
+  "row": "15",
+  "note": "every run starts at 03:30; the delay is capped at 5399 s",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 7200,
+    "window": {
+     "from": "03:00",
+     "to": "05:00"
+    },
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-05T03:30:00Z",
+    "run:2026-12-06T03:30:00Z",
+    "run:2026-12-07T03:30:00Z",
+    "run:2026-12-08T03:30:00Z",
+    "run:2026-12-09T03:30:00Z"
+   ],
+   "codes": []
+  }
+ },
+ {
+  "name": "row16_at_outside_window",
+  "row": "16",
+  "note": "03:30 is outside 04:00 to 06:00",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": {
+     "from": "04:00",
+     "to": "06:00"
+    },
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": false,
+   "items": [],
+   "codes": [
+    "window_at"
+   ]
+  }
+ },
+ {
+  "name": "row17_monthly_day_30",
+  "row": "17",
+  "note": "day 30 is refused",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "monthly",
+     "days": [
+      30
+     ],
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": false,
+   "items": [],
+   "codes": [
+    "monthly_day_range"
+   ]
+  }
+ },
+ {
+  "name": "row23_once_in_the_past_date",
+  "row": "23",
+  "note": "an earlier date",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-01",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": false,
+   "items": [],
+   "codes": [
+    "once_past"
+   ]
+  },
+  "needs_now": true
+ },
+ {
+  "name": "row23_once_earlier_today",
+  "row": "23",
+  "note": "earlier today",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-04",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": false,
+   "items": [],
+   "codes": [
+    "once_past"
+   ]
+  },
+  "needs_now": true
+ },
+ {
+  "name": "row23_once_exactly_now",
+  "row": "23",
+  "note": "exactly now is past (strict)",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-04",
+     "at": [
+      "12:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": false,
+   "items": [],
+   "codes": [
+    "once_past"
+   ]
+  },
+  "needs_now": true
+ },
+ {
+  "name": "row23_once_later_today",
+  "row": "23",
+  "note": "later today is valid",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2026-12-04",
+     "at": [
+      "23:00"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-12-04T23:00:00Z"
+   ],
+   "codes": []
+  },
+  "needs_now": true
+ },
+ {
+  "name": "row24a_once_inside_a_blackout",
+  "row": "24",
+  "note": "valid, never fires",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "UTC",
+    "rule": {
+     "kind": "once",
+     "on": "2027-01-10",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": [
+     {
+      "from": "2027-01-01",
+      "to": "2027-01-31",
+      "why": ""
+     }
+    ]
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 5,
+  "expect": {
+   "valid": true,
+   "items": [
+    "skip:blackout:2027-01-10T03:30:2027-01-10T03:30:1"
+   ],
+   "codes": [
+    "never_fires"
+   ],
+   "never_fires": "blackouts"
+  },
+  "needs_now": true
+ },
+ {
+  "name": "sydney_spring_gap",
+  "row": "dst",
+  "note": "southern spring gap",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Australia/Sydney",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-10-03T16:00:00Z",
+    "run:2026-10-04T15:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2026-10-03T00:00:00Z"
+ },
+ {
+  "name": "sydney_autumn_fold",
+  "row": "dst",
+  "note": "southern autumn overlap",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Australia/Sydney",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-04-04T15:30:00Z",
+    "run:2026-04-05T16:30:00Z",
+    "run:2026-04-06T16:30:00Z"
+   ],
+   "codes": [
+    "fold_slot"
+   ]
+  },
+  "from": "2026-04-04T00:00:00Z"
+ },
+ {
+  "name": "lord_howe_half_hour_gap",
+  "row": "dst",
+  "note": "a 30 minute daylight-saving shift",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Australia/Lord_Howe",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:15"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 1,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-10-03T15:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2026-10-03T00:00:00Z"
+ },
+ {
+  "name": "apia_skipped_day",
+  "row": "dst",
+  "note": "a whole local day does not exist",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "Pacific/Apia",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "03:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": null,
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2011-12-01T00:00:00Z",
+  "count": 3,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2011-12-29T13:30:00Z",
+    "run:2011-12-30T10:00:00Z",
+    "run:2011-12-30T13:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2011-12-29T12:00:00Z"
+ },
+ {
+  "name": "window_on_the_spring_day",
+  "row": "dst",
+  "note": "the window starts at the transition",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": {
+     "from": "02:00",
+     "to": "05:00"
+    },
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 2,
+  "expect": {
+   "valid": true,
+   "items": [
+    "run:2026-03-08T08:00:00Z",
+    "run:2026-03-09T07:30:00Z"
+   ],
+   "codes": [
+    "gap_slot"
+   ]
+  },
+  "from": "2026-03-07T12:00:00Z"
+ },
+ {
+  "name": "window_emptied_by_the_gap",
+  "row": "dst",
+  "note": "the clock change leaves the window empty",
+  "schedule": {
+   "id": "nightly-updates",
+   "title": "Nightly updates",
+   "when": {
+    "tz": "America/Chicago",
+    "rule": {
+     "kind": "daily",
+     "at": [
+      "02:30"
+     ]
+    },
+    "jitter_secs": 0,
+    "window": {
+     "from": "02:00",
+     "to": "03:00"
+    },
+    "blackouts": []
+   },
+   "steps": [
+    {
+     "kind": "plan"
+    }
+   ]
+  },
+  "now": "2026-12-04T12:00:00Z",
+  "count": 1,
+  "expect": {
+   "valid": true,
+   "items": [
+    "skip:window:2026-03-08T02:30:2026-03-08T02:30:1",
+    "run:2026-03-09T07:30:00Z"
+   ],
+   "codes": [
+    "window_empty_day"
+   ]
+  },
+  "from": "2026-03-07T12:00:00Z"
+ }
+]

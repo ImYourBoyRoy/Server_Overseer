@@ -1,0 +1,178 @@
+/* UpdatesTab.svelte: styles (class prefix `upd-`). */
+.upd-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+.upd-p {
+  margin: 0;
+}
+.upd-h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.upd-fine {
+  font-size: var(--fs-xs);
+  margin-top: 0.6rem;
+}
+.upd-blocker {
+  color: var(--down);
+  margin: 0.4rem 0;
+}
+/* restart banner */
+.upd-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  background: var(--tone-bg);
+}
+.upd-glyph {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-round);
+  display: grid;
+  place-items: center;
+  font-weight: var(--fw-bold);
+  background: var(--surface);
+  color: var(--tone);
+}
+.upd-what {
+  flex: 1;
+  min-width: 0;
+}
+.upd-title {
+  font-weight: var(--fw-medium);
+  color: var(--tone);
+}
+.upd-sub {
+  font-size: var(--fs-sm);
+  margin-top: 0.1rem;
+}
+.upd-readonly {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0.95rem;
+}
+/* list */
+.upd-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.8rem;
+  margin-bottom: 0.7rem;
+}
+.upd-chips {
+  display: flex;
+  gap: 0.3rem;
+}
+.upd-search {
+  min-width: 10rem;
+  padding: 0.3rem 0.65rem;
+  background: var(--surface);
+  font-size: var(--fs-md);
+}
+.upd-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.upd-why {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.upd-empty {
+  padding: 1.2rem 0;
+}
+tr.upd-sec td:first-child {
+  box-shadow: inset 3px 0 0 var(--down);
+}
+.upd-table .upd-check {
+  width: 2rem;
+  padding-right: 0;
+}
+.upd-tag {
+  margin-left: 0.5rem;
+}
+.upd-table td > .upd-tag:only-child {
+  margin-left: 0;
+}
+/* restart list */
+.upd-units {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.35rem 1rem;
+  font-size: var(--fs-md);
+}
+.upd-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+.upd-steps {
+  margin: 0.3rem 0 0.6rem;
+  padding-left: 1.3rem;
+}
+.upd-steps li.upd-reboot {
+  font-weight: var(--fw-medium);
+}
+.upd-busywarn {
+  margin-top: 0.8rem;
+}
+.upd-busywarn p {
+  margin: 0.2rem 0;
+}
+.upd-busywarn ul {
+  margin: 0.3rem 0;
+}
+.upd-table {
+  font-size: var(--fs-md);
+}
+.upd-table th, .upd-table td {
+  padding: 0.4rem 0.6rem;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.upd-table th {
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.upd-readonly b {
+  color: var(--text);
+}
+/* run options (Update everything) */
+.upd-opts {
+  margin: 0.6rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.45rem 0.8rem;
+}
+.upd-opts > summary {
+  cursor: pointer;
+  font-weight: var(--fw-medium);
+}
+.upd-opts-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+.upd-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.upd-opt input {
+  margin-top: 0.2rem;
+}

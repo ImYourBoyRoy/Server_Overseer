@@ -1,0 +1,110 @@
+/* ActivityLog.svelte: styles (class prefix `alog-`). */
+.alog-activity {
+  display: grid;
+  grid-template-columns: minmax(14rem, 19rem) minmax(0, 1fr);
+  gap: 1.2rem;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .alog-activity {
+    grid-template-columns: 1fr;
+  }
+}
+.alog-muted, .alog-meta {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  margin: 0;
+}
+.alog-ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 26rem;
+  overflow: auto;
+}
+.alog-job {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: 0.5rem 0.65rem;
+}
+.alog-what {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.alog-sym {
+  width: 1.1rem;
+  flex: none;
+  text-align: center;
+  margin-top: 0.1rem;
+}
+.alog-job.alog-ok .alog-sym, .alog-state.alog-ok {
+  color: var(--ok);
+}
+.alog-job.alog-failed .alog-sym, .alog-state.alog-failed {
+  color: var(--down);
+}
+.alog-job.alog-interrupted .alog-sym, .alog-state.alog-interrupted {
+  color: var(--restart);
+}
+.alog-job.alog-running .alog-sym, .alog-state.alog-running {
+  color: var(--updates);
+}
+.alog-state {
+  font-weight: var(--fw-medium);
+}
+.alog-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+  margin-bottom: 0.6rem;
+}
+.alog-title {
+  margin: 0;
+  font-weight: var(--fw-medium);
+}
+.alog-note {
+  margin: 0.3rem 0 0;
+  font-size: var(--fs-sm);
+  color: var(--restart);
+}
+.alog-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex: none;
+  font-size: var(--fs-sm);
+}
+.alog-log {
+  margin: 0;
+  height: 24rem;
+  overflow: auto;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+.alog-line.alog-bad {
+  color: var(--down);
+}
+.alog-line.alog-warn {
+  color: var(--restart);
+}
+.alog-clip {
+  color: var(--muted);
+}
+.alog-empty {
+  color: var(--muted);
+  padding: 2rem 0;
+}

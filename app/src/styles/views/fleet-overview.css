@@ -1,0 +1,100 @@
+/* FleetDashboard.svelte: the overview tiles, status bar and attention list (class prefix `fleet-`). */
+.fleet-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.7rem;
+}
+.fleet-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fleet-tile .fleet-n {
+  font-size: 1.6rem;
+  font-weight: var(--fw-bold);
+  line-height: 1.15;
+}
+.fleet-tile .fleet-n small {
+  font-size: var(--fs-ml);
+  color: var(--muted);
+  font-weight: var(--fw-medium);
+}
+.fleet-tile .fleet-l {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.fleet-tile.fleet-warn .fleet-n {
+  color: var(--restart);
+}
+.fleet-overview {
+  display: grid;
+  gap: 0.9rem;
+  align-items: start;
+}
+.fleet-overview .fleet-tiles {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0.9rem;
+}
+@container (min-width: 60rem) {
+  .fleet-overview {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  }
+}
+.fleet-status-bar {
+  display: flex;
+  height: 0.8rem;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.fleet-seg {
+  flex-grow: var(--n);
+  min-width: 0.6rem;
+  background: var(--tone);
+}
+.fleet-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+}
+.fleet-legend i {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 3px;
+  margin-right: 0.35rem;
+  background: var(--tone);
+}
+.fleet-issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.fleet-issues li {
+  display: grid;
+  grid-template-columns: 0.6rem minmax(3.5rem, 6rem) minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-md);
+}
+.fleet-issues li:first-child {
+  border-top: 0;
+}
+.fleet-calm {
+  margin: 0;
+  color: var(--ok);
+}
+.fleet-panel {
+  min-width: 0;
+}

@@ -1,5 +1,0 @@
-# Minimal policy: tidy up, but keep the rollback copy of one snap.
-# Install as /etc/update-clean/policy.conf, or as "update-clean.policy" next to the program.
-
-snap-skip firefox          # keep firefox's previous revision for rollback
-skip-stage cache-clean     # leave the downloaded .deb cache alone

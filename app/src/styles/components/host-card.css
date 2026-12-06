@@ -1,0 +1,46 @@
+/* HostCard.svelte: one server in the left list. Selection look comes from .selectable. */
+.hcard {
+  display: flex;
+  gap: 0.7rem;
+  align-items: flex-start;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--radius);
+}
+.hcard-mark {
+  flex: none;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: var(--radius-round);
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  background: var(--tone-bg);
+  color: var(--tone);
+}
+.hcard-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1;
+}
+.hcard-name {
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.hcard-role {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.hcard-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: 0.2rem;
+}
+.hcard-quiet {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}

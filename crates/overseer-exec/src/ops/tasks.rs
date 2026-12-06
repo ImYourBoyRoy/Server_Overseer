@@ -5,7 +5,9 @@
 
 use super::{Executor, Failure, fail, internal, lock};
 use crate::run::{self, Step};
-use overseer_proto::{BusyItem, BusyRules, Census, ErrorCode, JobId, OnBusy, OnFailure, Policy, Reply, Task, TaskKind, busy_items};
+use overseer_proto::{
+    BusyItem, BusyRules, Census, ErrorCode, JobId, OnBusy, OnFailure, Policy, Reply, RunOptions, Task, TaskKind, busy_items,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -71,7 +73,7 @@ struct Marker {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct Snapshot {
+pub(super) struct Snapshot {
     vms: Vec<String>,
     containers: Vec<String>,
 }
@@ -79,9 +81,23 @@ struct Snapshot {
 /// Work the executor does itself instead of through a program.
 #[derive(Clone, Debug)]
 pub(super) enum Builtin {
-    WaitIdle { limit: Duration },
+    /// The update itself, run by the engine in this process.
+    EngineApply(RunOptions),
+    WaitIdle {
+        limit: Duration,
+    },
     Snapshot,
     Arm(Vec<Task>),
+    /// The second blocker check of a reboot: after the before-tasks (which can take many minutes) and before anything
+    /// is stopped by the fleet policy's `graceful` rule, ask the engine again whether a reboot is still safe.
+    BlockerCheck,
+    /// The fleet policy's `graceful` rule can be honoured on this machine right now (the tools it needs answer).
+    GracefulReady {
+        libvirt: bool,
+        docker: bool,
+    },
+    /// Restart services natively (see `ops/restart.rs`).
+    Services(Arc<super::restart::ServicesPlan>),
 }
 
 /// One step of a job, with the extras a task needs.
@@ -299,7 +315,7 @@ impl Executor {
 
     // ---- turning tasks into job steps ------------------------------------------------------------
 
-    fn task_planned(&self, t: &Task, was_running: &Snapshot) -> Result<Planned, String> {
+    pub(super) fn task_planned(&self, t: &Task, was_running: &Snapshot) -> Result<Planned, String> {
         let s = |x: &dyn ToString| x.to_string();
         let minutes = |m: u32| Duration::from_secs(u64::from(m) * self.cfg.minute_secs);
         let (script, args, label, timeout, builtin): (Option<&str>, Vec<String>, String, Option<Duration>, Option<Builtin>) = match &t
@@ -413,8 +429,10 @@ impl Executor {
         }
     }
 
-    /// The steps of a reboot job: remember what is running, the before tasks, arm the after tasks, then the engine's reboot.
-    pub(super) fn reboot_plan(&self, engine_reboot: Step) -> Result<Vec<Planned>, Failure> {
+    /// The steps of a reboot job: remember what is running, the before tasks, the second blocker check, the fleet policy's
+    /// graceful stops, arm the after tasks (just before the reboot, so a refusal or failure above never leaves them armed),
+    /// then `systemctl reboot`.
+    pub(super) fn reboot_plan(&self, graceful: Vec<Planned>, reboot: Step) -> Result<Vec<Planned>, Failure> {
         let (_, policy) = self.load_policy();
         let before = self.plan_tasks(&policy.before_reboot, &Snapshot::default())?;
         let after: Vec<Task> = policy.after_reboot.iter().filter(|t| t.enabled).cloned().collect();
@@ -430,10 +448,12 @@ impl Executor {
             steps.push(note("note what is running now", Builtin::Snapshot));
         }
         steps.extend(before);
+        steps.push(note("check again that a reboot is still safe", Builtin::BlockerCheck));
+        steps.extend(graceful);
         if !after.is_empty() {
             steps.push(note("arm the after-reboot tasks", Builtin::Arm(after)));
         }
-        steps.push(engine_reboot.into());
+        steps.push(reboot.into());
         Ok(steps)
     }
 
@@ -492,6 +512,8 @@ impl Executor {
 
     pub(super) async fn run_builtin(self: &Arc<Self>, id: &JobId, b: &Builtin) -> Result<(), String> {
         match b {
+            // Run by `run_engine_apply`, which also reports an exit code; it never comes through here.
+            Builtin::EngineApply(_) => Err("internal error: the update engine step was routed to the wrong runner".into()),
             Builtin::WaitIdle { limit } => {
                 let deadline = Instant::now() + *limit;
                 let mut last = String::new();
@@ -532,6 +554,9 @@ impl Executor {
                     .append_log(id, &format!("running now: {} virtual machine(s), {} container(s)", snap.vms.len(), snap.containers.len()));
                 write_private(&self.snapshot_path(), &serde_json::to_string(&snap).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
             }
+            Builtin::BlockerCheck => self.second_blocker_check(id).await,
+            Builtin::GracefulReady { libvirt, docker } => self.graceful_step_ready(id, *libvirt, *docker).await,
+            Builtin::Services(plan) => self.run_services(id, plan).await,
             Builtin::Arm(tasks) => {
                 let snap: Snapshot =
                     std::fs::read_to_string(self.snapshot_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

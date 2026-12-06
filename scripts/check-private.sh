@@ -35,18 +35,9 @@ if [ -f "$CFG/hosts.yaml" ]; then
   grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b|[A-Za-z0-9][A-Za-z0-9_.-]*\.ts\.net' "$CFG/hosts.yaml" >> "$TMP/terms"
   sed -nE 's/^[[:space:]-]*(id|name|host|user|ssh_user|label):[[:space:]]*"?([A-Za-z0-9_.-]{3,})"?[[:space:]]*$/\2/p' "$CFG/hosts.yaml" >> "$TMP/terms"
 fi
-[ -f "$CFG/accounts.json" ] && python3 - "$CFG/accounts.json" >> "$TMP/terms" <<'PY'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(0)
-for a in d.get("accounts", []):
-    for k in ("label", "username"):
-        if len(str(a.get(k, ""))) >= 3: print(a[k])
-for k in d.get("assign", {}):
-    if len(k) >= 3: print(k)
-PY
+if [ -f "$CFG/accounts.json" ] && command -v jq >/dev/null 2>&1; then
+  jq -r '((.accounts // [])[] | (.label, .username)), ((.assign // {}) | keys[])' "$CFG/accounts.json" 2>/dev/null | awk 'length($0) >= 3' >> "$TMP/terms" || true
+fi
 # Drop words too generic to be a signal, and the neutral names the repository uses on purpose.
 grep -viE '^(true|false|null|none|root|admin|host|hosts|name|user|ssh|sudo|local|lan|home|alice|builder|fileserver|spare|laptop|primary|alternate|tailscale|192\.168\.1\.0|127\.0\.0\.1|0\.0\.0\.0)$' "$TMP/terms" | sort -u > "$TMP/terms.clean"
 if [ -s "$TMP/terms.clean" ]; then

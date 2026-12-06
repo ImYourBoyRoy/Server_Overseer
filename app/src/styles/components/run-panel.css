@@ -1,0 +1,123 @@
+/* RunPanel.svelte: styles (class prefix `run-`). */
+.run-header {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.run-header > div {
+  flex: 1;
+  min-width: 0;
+}
+.run-h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.run-p {
+  margin: 0.25rem 0;
+}
+.run-badge {
+  flex: none;
+}
+.run-fill {
+  transition: width 0.4s ease;
+}
+.run-note {
+  margin: 0.5rem 0;
+  font-size: var(--fs-md);
+}
+.run-steps {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.run-steps li {
+  display: grid;
+  grid-template-columns: 1.4rem minmax(6rem, 11rem) minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-md);
+}
+.run-steps li:first-child {
+  border-top: 0;
+}
+.run-mark {
+  text-align: center;
+  font-weight: var(--fw-bold);
+}
+li.run-ok .run-mark {
+  color: var(--ok);
+}
+li.run-failed .run-mark, li.run-failed .run-what {
+  color: var(--down);
+}
+li.run-running .run-mark, li.run-starting .run-mark {
+  color: var(--updates);
+}
+li.run-waiting .run-mark {
+  color: var(--restart);
+}
+li.run-skipped, li.run-queued, li.run-unknown {
+  color: var(--muted);
+}
+.run-what {
+  overflow-wrap: anywhere;
+}
+.run-time {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.run-link {
+  text-align: left;
+}
+.run-history > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.run-past {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+}
+.run-past > li {
+  border-top: 1px solid var(--border);
+  padding: 0.4rem 0;
+}
+.run-past summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.7rem;
+  align-items: baseline;
+  cursor: pointer;
+}
+.run-notify {
+  font-size: var(--fs-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.run-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.7rem;
+}
+@container (max-width: 34rem) {
+  .run-steps li {
+    grid-template-columns: 1.4rem minmax(0, 1fr);
+  }
+  .run-time {
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+  }
+}
+.run-meter {
+  margin: 0.7rem 0 0.3rem;
+}
+.run-fill:not(.tone-down) {
+  --tone: var(--accent);
+}

@@ -25,4 +25,5 @@ clap.workspace = true
 
 [dev-dependencies]
 overseer-exec = { path = "../overseer-exec" }
+overseer-engine = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

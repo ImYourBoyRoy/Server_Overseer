@@ -1,0 +1,126 @@
+/* ConnectionPanel.svelte: styles (class prefix `conn-`). */
+.conn-summary {
+  margin: 0 0 0.4rem;
+}
+.conn-muted {
+  margin: 0.3rem 0;
+}
+.conn-custom {
+  margin: 0.3rem 0;
+  font-size: var(--fs-sm);
+  color: var(--restart);
+}
+.conn-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-md);
+  margin-top: 0.6rem;
+}
+tr.conn-off td {
+  color: var(--muted);
+}
+.conn-key {
+  font-weight: var(--fw-medium);
+  margin-right: 0.4rem;
+  color: var(--tone);
+}
+.conn-found {
+  margin-top: 0.6rem;
+}
+.conn-sugg {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: var(--fs-md);
+}
+.conn-sugg li {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.conn-sugg li .conn-muted {
+  flex: 1;
+}
+.conn-login.conn-bad {
+  color: var(--down);
+}
+.conn-grid {
+  display: grid;
+  grid-template-columns: 1fr 8rem;
+  gap: 0.7rem;
+  margin-bottom: 0.4rem;
+}
+.conn-wide {
+  grid-column: 1 / -1;
+}
+.conn-addr {
+  display: grid;
+  grid-template-columns: 1fr 9rem auto auto auto auto;
+  gap: 0.4rem;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.conn-addr input:not([type='checkbox']) {
+  margin-top: 0;
+}
+.conn-on {
+  white-space: nowrap;
+}
+.conn-h4 {
+  margin: 1.1rem 0 0.4rem;
+  font-size: var(--fs-ml);
+}
+.conn-monitor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.6rem;
+  align-items: center;
+}
+.conn-refresh select {
+  min-width: 11rem;
+}
+.conn-details {
+  margin-top: 0.5rem;
+  font-size: var(--fs-md);
+}
+.conn-script {
+  width: 100%;
+  height: 14rem;
+  margin-top: 0.4rem;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  padding: 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.conn-buttons {
+  margin-top: 0.6rem;
+}
+.conn-table {
+  margin-top: 0.6rem;
+}
+.conn-tag {
+  margin-left: 0.5rem;
+}
+.conn-dot {
+  margin-right: 0.4rem;
+}
+.conn-link {
+  text-decoration: underline;
+  font-weight: inherit;
+  font-size: inherit;
+}
+.conn-link-danger {
+  color: var(--down);
+  text-decoration: underline;
+  font-weight: inherit;
+}

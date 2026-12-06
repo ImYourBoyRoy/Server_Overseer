@@ -1,0 +1,12 @@
+/* StatusPill.svelte: the colors come from .pill and .tone-* in ui.css; only the symbol is specific. */
+.pill-sym {
+  font-weight: var(--fw-bold);
+}
+.tone-loading .pill-sym {
+  animation: pill-pulse 1.2s ease-in-out infinite;
+}
+@keyframes pill-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}

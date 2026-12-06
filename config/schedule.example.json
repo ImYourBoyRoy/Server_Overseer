@@ -1,0 +1,13 @@
+{
+  "id": "nightly-updates",
+  "title": "Nightly updates",
+  "note": "Tuesday and Thursday nights, inside a window, skipping the holidays.",
+  "when": {
+    "tz": "America/Chicago",
+    "rule": { "kind": "weekly", "on": ["tue", "thu"], "at": ["03:30"] },
+    "jitter_secs": 1200,
+    "window": { "from": "02:00", "to": "05:00" },
+    "blackouts": [{ "from": "2026-12-24", "to": "2026-12-26", "why": "holiday freeze" }]
+  },
+  "steps": [{ "kind": "plan" }, { "kind": "apply" }, { "kind": "restart_services" }]
+}

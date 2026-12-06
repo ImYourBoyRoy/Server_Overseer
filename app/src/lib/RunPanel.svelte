@@ -1,12 +1,11 @@
 <script lang="ts">
   import { bulk } from './bulk.svelte.ts';
-  import { runSummary } from './bulkrun.ts';
-  import type { Run, Step, StepState } from './bulkrun.ts';
-  import { unfinishedHosts } from './bulkrun.ts';
+  import { STEP_MARK, STEP_WORD, runSummary, unfinishedHosts } from './bulkrun.ts';
+  import type { Run, Step } from './bulkrun.ts';
   import { duration } from './derive.ts';
   import { notificationsOn, setNotificationsOn } from './notify.ts';
 
-  let { onselect, onretry, part = 'both' }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void; part?: 'active' | 'history' | 'both' } = $props();
+  let { onselect, onretry, onundo, part = 'both' }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void; onundo?: (run: Run) => void; part?: 'active' | 'history' | 'both' } = $props();
 
   let tick = $state(Date.now());
   $effect(() => {
@@ -15,8 +14,7 @@
     return () => clearInterval(t);
   });
 
-  const MARK: Record<StepState, string> = { queued: '…', starting: '↻', running: '↻', waiting: '⏳', ok: '✓', failed: '✕', skipped: '–', unknown: '?' };
-  const STATE_TEXT: Record<Run['state'], string> = { running: 'Running', done: 'Finished', stopped: 'Stopped', breaker: 'Stopped by the breaker' };
+  const STATE_TEXT: Record<Run['state'], string> = { running: 'Running', done: 'Finished', stopped: 'Stopped', breaker: 'Stopped early' };
   const HISTORY_STATE: Record<string, string> = { ...STATE_TEXT, interrupted: 'Interrupted' };
 
   const active = $derived(bulk.active);
@@ -28,6 +26,9 @@
     if (!s.startedAt) return '';
     return duration(s.startedAt / 1000, s.endedAt ? s.endedAt / 1000 : null, now);
   }
+  /** A settings run can be undone while its record of what each server held is in the history. */
+  const undoable = (r: Run) => r.kind === 'settings' && r.state !== 'running' && r.steps.some((s) => s.undo?.revision_after);
+  const undoLabel = (r: Run) => (r.undoOf ? 'Undo this undo' : 'Undo this copy');
   const when = (sec: number) => new Date(sec * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const tone = (state: string) => (state === 'running' ? 'run' : state === 'done' ? 'ok' : state === 'breaker' ? 'bad' : 'muted');
   const limitsText = (r: Run) => `up to ${r.settings.maxParallel} at a time · ${r.settings.stopAfter ? `stops after ${r.settings.stopAfter} failure${r.settings.stopAfter === 1 ? '' : 's'}` : 'never stops early'}${r.settings.canary ? ` · ${r.settings.canary} canary first` : ''}`;
@@ -45,290 +46,84 @@
 </script>
 
 {#snippet steps(list: Step[], now: number)}
-  <ul class="steps">
+  <ul class="run-steps">
     {#each list as s (s.host)}
-      <li class={s.state}>
-        <span class="mark" aria-hidden="true">{MARK[s.state]}</span>
-        <button class="link" onclick={() => onselect(s.host)}>{s.name}</button>
-        <span class="what">{s.text}</span>
-        <span class="time">{elapsed(s, now)}</span>
+      <li class="run-{s.state}">
+        <span class="run-mark" aria-hidden="true">{STEP_MARK[s.state]}</span>
+        <button class="btn-link run-link" onclick={() => onselect(s.host)}>{s.name}</button>
+        <span class="run-what"><span class="sr">{STEP_WORD[s.state]}. </span>{s.text}</span>
+        <span class="muted run-time">{elapsed(s, now)}</span>
       </li>
     {/each}
   </ul>
 {/snippet}
 
+{#if (bulk.historyProblem || bulk.problem) && part !== 'history'}
+  <p class="banner tone-warn" role="alert">{bulk.historyProblem || bulk.problem}</p>
+{/if}
+
 {#if active && part !== 'history'}
-  <section class="run card" aria-label="{active.title} progress" aria-live="polite">
-    <header>
+  <section class="card" aria-label="{active.title} progress">
+    <header class="run-header">
       <div>
-        <h3>{active.title}</h3>
-        <p class="muted small">{limitsText(active)}</p>
+        <h3 class="run-h3">{active.title}</h3>
+        <p class="run-p muted small">{limitsText(active)}</p>
       </div>
-      <span class="badge {tone(active.state)}">{STATE_TEXT[active.state]}</span>
+      <span class="badge run-badge tone-{tone(active.state)}">{STATE_TEXT[active.state]}</span>
       {#if active.state === 'running'}
-        <button class="secondary" onclick={() => bulk.stop()}>Stop starting new servers</button>
+        <button class="btn btn-secondary" onclick={() => bulk.stop()}>Stop starting new servers</button>
       {:else}
-        {#if unfinishedHosts(active).length}<button class="secondary" onclick={() => onretry(active, unfinishedHosts(active))}>Retry the {unfinishedHosts(active).length} that did not finish</button>{/if}
-        <button class="secondary" onclick={() => bulk.dismiss()}>Dismiss</button>
+        {#if unfinishedHosts(active).length}<button class="btn btn-secondary" onclick={() => onretry(active, unfinishedHosts(active))}>Retry the {unfinishedHosts(active).length} that did not finish</button>{/if}
+        {#if onundo && undoable(active)}<button class="btn btn-secondary" onclick={() => onundo(active)}>{undoLabel(active)}…</button>{/if}
+        <button class="btn btn-secondary" onclick={() => bulk.dismiss()}>Dismiss</button>
       {/if}
     </header>
-    <div class="meter" role="progressbar" aria-label="Servers finished" aria-valuemin="0" aria-valuemax={active.steps.length} aria-valuenow={finished}>
-      <div class="fill" class:bad={active.state === 'breaker'} style:width="{pct}%"></div>
+    <div class="gauge run-meter" role="progressbar" aria-label="Servers finished" aria-valuemin="0" aria-valuemax={active.steps.length} aria-valuenow={finished}>
+      <div class="gauge-fill run-fill" class:tone-down={active.state === 'breaker'} style:--pct={pct}></div>
     </div>
-    <p class="muted small">{finished} of {active.steps.length} finished · {runSummary(active)}</p>
-    {#if active.note}<p class="note" role="status">{active.note}</p>{/if}
+    <p class="run-p muted small" role="status">{finished} of {active.steps.length} finished · {runSummary(active)}</p>
+    {#if active.note}<p class="banner tone-warn run-note" role="status">{active.note}</p>{/if}
     {@render steps(active.steps, tick)}
   </section>
 {/if}
 
 {#if part !== 'active'}
-<details class="history card">
+<details class="card run-history">
   <summary>
-    <span class="eyebrow">Past runs</span>
-    <span class="count">{past.length}</span>
+    <span class="eyebrow m-0">Past runs</span>
+    <span class="badge badge-count">{past.length}</span>
   </summary>
   {#if past.length === 0}
-    <p class="muted">Nothing yet. Every update, restart and shutdown started here is recorded and kept (the newest 200).</p>
+    <p class="run-p muted">Nothing yet. Every update, restart, shutdown and settings copy started here is recorded and kept (the newest 200).</p>
   {:else}
-    <ul class="past">
+    <ul class="run-past">
       {#each past as r (r.id)}
         <li>
           <details>
             <summary>
-              <span class="badge {tone(r.state)}">{HISTORY_STATE[r.state] ?? r.state}</span>
+              <span class="badge run-badge tone-{tone(r.state)}">{HISTORY_STATE[r.state] ?? r.state}</span>
               <b>{r.title}</b>
               <span class="muted small">{when(r.started)} · {runSummary(r)}</span>
             </summary>
-            <p class="muted small">{limitsText(r)}{r.ended ? ` · took ${duration(r.started, r.ended, 0)}` : ''}</p>
-            {#if r.note}<p class="note">{r.note}</p>{/if}
+            <p class="run-p muted small">{limitsText(r)}{r.ended ? ` · took ${duration(r.started, r.ended, 0)}` : ''}</p>
+            {#if r.note}<p class="banner tone-warn run-note">{r.note}</p>{/if}
             {@render steps(r.steps, 0)}
-            {#if r.state !== 'running' && unfinishedHosts(r).length}<p><button class="secondary small" onclick={() => onretry(r, unfinishedHosts(r))}>Retry the {unfinishedHosts(r).length} that did not finish</button></p>{/if}
+            {#if r.state !== 'running' && (unfinishedHosts(r).length || (onundo && undoable(r)))}
+              <p class="run-p">
+                {#if unfinishedHosts(r).length}<button class="btn btn-secondary btn-sm" onclick={() => onretry(r, unfinishedHosts(r))}>Retry the {unfinishedHosts(r).length} that did not finish</button>{/if}
+                {#if onundo && undoable(r)}<button class="btn btn-secondary btn-sm" onclick={() => onundo(r)}>{undoLabel(r)}…</button>{/if}
+              </p>
+            {/if}
           </details>
         </li>
       {/each}
     </ul>
   {/if}
-  <div class="tools">
-    <label class="notify"><input type="checkbox" bind:checked={notifyOn} onchange={() => setNotificationsOn(notifyOn)} /> Notify me when a run ends</label>
-    <button class="secondary small" onclick={backup}>Back up app settings</button>
-    <button class="secondary small" onclick={() => bulk.clearHistory()} disabled={past.length === 0}>Clear history</button>
+  <div class="run-tools">
+    <label class="run-notify"><input type="checkbox" bind:checked={notifyOn} onchange={() => setNotificationsOn(notifyOn)} /> Notify me when a run ends</label>
+    <button class="btn btn-secondary btn-sm" onclick={backup}>Back up app settings</button>
+    <button class="btn btn-secondary btn-sm" onclick={() => bulk.clearHistory()} disabled={past.length === 0}>Clear history</button>
     {#if backupNote}<span class="muted small" role="status">{backupNote}</span>{/if}
   </div>
-  {#if bulk.problem}<p class="note" role="alert">{bulk.problem}</p>{/if}
 </details>
 {/if}
-
-<style>
-  .card {
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-  }
-  header > div {
-    flex: 1;
-    min-width: 0;
-  }
-  h3 {
-    margin: 0;
-    font-size: 1rem;
-  }
-  p {
-    margin: 0.25rem 0;
-  }
-  .muted {
-    color: var(--muted);
-  }
-  .small {
-    font-size: 0.82rem;
-  }
-  .eyebrow {
-    font-size: 0.74rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--muted);
-    font-weight: 700;
-  }
-  .count {
-    margin-left: 0.4rem;
-    padding: 0.05em 0.55em;
-    border-radius: 999px;
-    background: var(--surface-2);
-    font-size: 0.72rem;
-  }
-  .badge {
-    flex: none;
-    padding: 0.1em 0.6em;
-    border-radius: 999px;
-    font-size: 0.74rem;
-    font-weight: 700;
-    background: var(--surface-2);
-    color: var(--muted);
-  }
-  .badge.run {
-    background: var(--updates-bg);
-    color: var(--updates);
-  }
-  .badge.ok {
-    background: var(--ok-bg);
-    color: var(--ok);
-  }
-  .badge.bad {
-    background: var(--down-bg);
-    color: var(--down);
-  }
-  .meter {
-    height: 0.5rem;
-    margin: 0.7rem 0 0.3rem;
-    border-radius: 999px;
-    background: var(--surface-2);
-    overflow: hidden;
-  }
-  .fill {
-    height: 100%;
-    background: var(--accent);
-    border-radius: 999px;
-    transition: width 0.4s ease;
-  }
-  .fill.bad {
-    background: var(--down);
-  }
-  .note {
-    margin: 0.5rem 0;
-    padding: 0.45rem 0.7rem;
-    border-radius: 8px;
-    background: var(--restart-bg);
-    color: var(--restart);
-    font-size: 0.88rem;
-  }
-  .steps {
-    list-style: none;
-    margin: 0.6rem 0 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .steps li {
-    display: grid;
-    grid-template-columns: 1.4rem minmax(6rem, 11rem) minmax(0, 1fr) auto;
-    gap: 0.6rem;
-    align-items: baseline;
-    padding: 0.4rem 0;
-    border-top: 1px solid var(--border);
-    font-size: 0.9rem;
-  }
-  .steps li:first-child {
-    border-top: 0;
-  }
-  .mark {
-    text-align: center;
-    font-weight: 700;
-  }
-  li.ok .mark {
-    color: var(--ok);
-  }
-  li.failed .mark,
-  li.failed .what {
-    color: var(--down);
-  }
-  li.running .mark,
-  li.starting .mark {
-    color: var(--updates);
-  }
-  li.waiting .mark {
-    color: var(--restart);
-  }
-  li.skipped,
-  li.queued,
-  li.unknown {
-    color: var(--muted);
-  }
-  .what {
-    overflow-wrap: anywhere;
-  }
-  .time {
-    color: var(--muted);
-    font-size: 0.8rem;
-    font-variant-numeric: tabular-nums;
-  }
-  .link {
-    border: 0;
-    background: none;
-    padding: 0;
-    text-align: left;
-    color: var(--accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .link:hover {
-    text-decoration: underline;
-  }
-  button.secondary {
-    padding: 0.35rem 0.8rem;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button.secondary.small {
-    padding: 0.25rem 0.65rem;
-    font-size: 0.84rem;
-  }
-  button.secondary:hover:not(:disabled) {
-    border-color: var(--accent);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .history > summary {
-    cursor: pointer;
-    list-style: none;
-  }
-  .past {
-    list-style: none;
-    margin: 0.6rem 0 0;
-    padding: 0;
-  }
-  .past > li {
-    border-top: 1px solid var(--border);
-    padding: 0.4rem 0;
-  }
-  .past summary {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.2rem 0.7rem;
-    align-items: baseline;
-    cursor: pointer;
-  }
-  .notify {
-    font-size: 0.86rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-  .tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-    margin-top: 0.7rem;
-  }
-  @container (max-width: 34rem) {
-    .steps li {
-      grid-template-columns: 1.4rem minmax(0, 1fr);
-    }
-    .time {
-      display: none;
-    }
-  }
-</style>

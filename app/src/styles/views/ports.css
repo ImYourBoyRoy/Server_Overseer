@@ -1,0 +1,28 @@
+/* PortsPanel.svelte: styles (class prefix `ports-`). */
+.ports-port {
+  font-weight: var(--fw-medium);
+}
+.ports-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.ports-proto {
+  color: var(--muted);
+  font-family: system-ui, sans-serif;
+  font-weight: 400;
+  font-size: var(--fs-xs);
+  margin-left: 0.3rem;
+}
+.ports-search {
+  min-width: 9rem;
+  padding: 0.25rem 0.6rem;
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+.ports-nw {
+  padding: 0.15rem 0.5rem;
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  background: var(--surface-2);
+}

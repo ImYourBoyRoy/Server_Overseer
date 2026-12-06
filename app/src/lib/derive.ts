@@ -1,4 +1,4 @@
-import type { BusyRules, DiskItem, HostStatus, Policy, TaskAction, Verdict } from './types.ts';
+import type { BusyRules, DiskItem, HostStatus, Policy, TaskAction, ThermalReading, Verdict, AccountInfo, AccountSpec, RunOptions, SkipStage, UpdateSettings, PackageLock, SettingsInfo } from './types.ts';
 
 export type Level = 'loading' | 'down' | 'restart' | 'updates' | 'ok';
 
@@ -10,10 +10,6 @@ export const LEVEL_LABEL: Record<Level, string> = {
   ok: 'Up to date',
 };
 
-export function verdictOf(s: HostStatus | undefined): Verdict | null {
-  return s?.restart?.restart ?? null;
-}
-
 export function kernelBehind(s: HostStatus | undefined): boolean {
   const f = s?.facts;
   return !!f && f.kernel !== '' && f.newest_kernel !== '' && f.kernel !== f.newest_kernel;
@@ -21,15 +17,11 @@ export function kernelBehind(s: HostStatus | undefined): boolean {
 
 /** A reboot or a service restart is pending. */
 export function restartNeeded(s: HostStatus | undefined): boolean {
-  const v = verdictOf(s);
-  if (v) return v.action !== 'none';
   return kernelBehind(s) || !!s?.facts?.reboot_required;
 }
 
-/** Packages (and snaps, where the new tool reports them) waiting to be updated. */
+/** Packages waiting to be updated, as the last check counted them. */
 export function updateCount(s: HostStatus | undefined): number {
-  const plan = s?.plan;
-  if (plan) return plan.apt.upgrade.length + plan.snap.refresh.length;
   return s?.facts?.upgradable ?? 0;
 }
 
@@ -247,7 +239,7 @@ export function autoUpdateState<T extends { unit: string; active: string; enable
 
 // ---- what needs attention (the Overview and the tab badges both read this) ---------------------------
 
-export type TabId = 'overview' | 'updates' | 'services' | 'network' | 'running' | 'rules' | 'connection' | 'activity';
+export type TabId = 'overview' | 'updates' | 'services' | 'network' | 'running' | 'rules' | 'schedules' | 'connection' | 'activity';
 
 export interface AttentionInput {
   /** `undefined` while the first check is still running. */
@@ -443,9 +435,66 @@ export interface Badge {
 }
 
 /** Up to three short facts for a host card, most urgent first. */
+/** A card badge for a fan controller that is raising an alarm or cannot be trusted; calm or absent controllers add nothing. */
+export function thermalBadge(s: HostStatus | undefined): Badge | null {
+  const t = s?.thermal;
+  if (!s?.ok || !t) return null;
+  switch (t.state) {
+    case 'alarm':
+      return { text: 'thermal alarm', tone: 'down' };
+    case 'elevated':
+      return { text: 'running warm', tone: 'warn' };
+    case 'down':
+      return { text: 'fan controller down', tone: 'warn' };
+    case 'stale':
+      return { text: 'fan data stale', tone: 'warn' };
+    case 'no_data':
+    case 'unknown':
+      return { text: 'fan data unclear', tone: 'warn' };
+    default:
+      return null;
+  }
+}
+
+/** The fan controller as a short phrase for a tile or a line: what it reports and whether the host can be trusted to be watched. */
+export function thermalNeedsAttention(s: HostStatus | undefined): 'alert' | 'unwatched' | null {
+  const t = s?.thermal;
+  if (!s?.ok || !t) return null;
+  if (t.state === 'alarm' || t.state === 'elevated') return 'alert';
+  if (t.state === 'down' || t.state === 'stale' || t.state === 'no_data' || t.state === 'unknown') return 'unwatched';
+  return null;
+}
+
+export interface ThermalRow {
+  label: string;
+  value: string;
+}
+
+/** The numbers a Cooling panel shows, in a fixed order, leaving out what the controller did not report. */
+export function thermalRows(t: ThermalReading | null | undefined): ThermalRow[] {
+  if (!t || t.state === 'not_installed' || t.state === 'down' || t.state === 'stale') return [];
+  const rows: ThermalRow[] = [];
+  const temp = (label: string, c: number | null) => {
+    if (c !== null) rows.push({ label, value: `${c} °C` });
+  };
+  temp('GPU (hottest)', t.hottest.gpu_c);
+  temp('CPU (hottest)', t.hottest.cpu_c);
+  temp('Disk (hottest)', t.hottest.disk_c);
+  temp('Air intake', t.hottest.inlet_c);
+  if (t.fans.count > 0) {
+    const speeds = t.fans.min_rpm === null || t.fans.max_rpm === null ? '' : t.fans.min_rpm === t.fans.max_rpm ? `${t.fans.min_rpm} rpm` : `${t.fans.min_rpm} to ${t.fans.max_rpm} rpm`;
+    const pwm = t.fans.pwm_percent === null ? '' : ` · target ${t.fans.pwm_percent}%`;
+    rows.push({ label: `Fans (${t.fans.count})`, value: `${speeds}${pwm}`.replace(/^ · /, '') });
+  }
+  if (t.mode) rows.push({ label: 'Controller', value: `${t.mode}${t.tier ? ` · ${t.tier}` : ''}` });
+  return rows;
+}
+
 export function cardBadges(s: HostStatus | undefined): Badge[] {
   if (!s || !s.ok) return [];
   const out: Badge[] = [];
+  const hot = thermalBadge(s);
+  if (hot) out.push(hot);
   const failed = s.services.filter((x) => x.active === 'failed').length;
   if (failed) out.push({ text: `${failed} failed`, tone: 'down' });
   const full = fullestDisk(s);
@@ -739,7 +788,7 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown';
+export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown' | 'settings';
 
 export interface BulkFacts {
   local: boolean;
@@ -758,20 +807,38 @@ export interface BulkFacts {
   /** The name the daemon reports for its own machine; a shutdown must repeat it. */
   daemonHost: string;
   vmsRunning: number;
-  /** The update engine on the host (`update-clean 3.0.0a1`), or ''. */
-  engine: string;
   /** An enabled before-restart task shuts virtual machines down neatly. */
   shutsVms: boolean;
+  /** Why the fan controller refuses a reboot now (a fresh critical state), else null. */
+  thermalBlock?: string | null;
+  /** The fan controller's warning for a long upgrade or a reboot, else null. */
+  thermalCaution?: string | null;
+  /** The daemon says one of its jobs is running (a settings change is refused then). */
+  jobRunning?: boolean;
 }
 
 export interface Eligibility {
   ok: boolean;
   /** Why not, in a sentence, or what will happen when it is fine. */
   reason: string;
+  /** Allowed, but the person should read this first (a fan controller that is down or stale, protective cooling). */
+  warning?: string;
+}
+
+/** Whether a server can take part in copying update settings. A reason that starts with "Not started" is a server that may
+ * be tried again later (it is picked up by "Retry the ones that did not finish"); any other reason is final for now.
+ * The device the app runs on may take part: a settings write cannot cut the app off, unlike a restart or an install. */
+export function settingsEligibility(f: { excluded?: boolean; availability: string; jobRunning?: boolean }): Eligibility {
+  if (f.excluded) return { ok: false, reason: 'Left out of bulk actions. Turn it back on in the fleet list.' };
+  if (f.availability === 'not_installed') return { ok: false, reason: 'The daemon is not installed on this server.' };
+  if (f.availability !== 'ready') return { ok: false, reason: 'Not started: the daemon does not answer on this server.' };
+  if (f.jobRunning) return { ok: false, reason: 'Not started: a job is running on this server.' };
+  return { ok: true, reason: 'Its update settings will be read, compared and, if they differ, written.' };
 }
 
 /** Whether a host can take part in a bulk action, and why not. The daemon and installer re-check everything. */
 export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
+  if (kind === 'settings') return settingsEligibility(f);
   if (f.local) return { ok: false, reason: kind === 'daemon' ? 'This is the device the app runs on. Update it from a terminal.' : 'This is the device the app runs on.' };
   if (f.excluded && kind !== 'daemon') return { ok: false, reason: 'Left out of bulk actions. Turn it back on in the fleet list.' };
   if (kind === 'daemon') {
@@ -779,13 +846,16 @@ export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
     if (f.sudoAccount.username !== f.signInUser) return { ok: false, reason: `The sudo account is for ${f.sudoAccount.username}, but the app signs in as ${f.signInUser}.` };
     if (!f.sudoAccount.has_password) return { ok: false, reason: `The account "${f.sudoAccount.label}" has no saved password.` };
     if (f.freshness === 'missing') {
-      return { ok: true, reason: /update-clean 3\./.test(f.engine) ? 'Not installed: will install the daemon.' : `Not installed: will install the daemon only. This host has ${f.engine || 'no update engine'}, and plans and restart verdicts need the 3.x engine, which is not installed by this action.` };
+      return { ok: true, reason: 'Not installed: will install the daemon, running as the account you choose first.' };
     }
     if (f.freshness === 'current') return { ok: true, reason: 'Already the newest version; this reinstalls it.' };
     return { ok: true, reason: f.freshness === 'outdated' ? 'Newer daemon available.' : 'Will update the daemon.' };
   }
   if (f.availability !== 'ready') return { ok: false, reason: 'Needs the daemon running on the server.' };
-  if (kind === 'updates') return f.updates > 0 ? { ok: true, reason: `${f.updates} update${f.updates === 1 ? '' : 's'} waiting.` } : { ok: false, reason: 'Nothing to install.' };
+  if (kind === 'updates') {
+    if (f.updates === 0) return { ok: false, reason: 'Nothing to install.' };
+    return { ok: true, reason: `${f.updates} update${f.updates === 1 ? '' : 's'} waiting.`, ...(f.thermalCaution ? { warning: f.thermalCaution } : {}) };
+  }
   if (kind === 'shutdown') {
     if (!f.daemonHost) return { ok: false, reason: 'The daemon has not said which machine it is yet.' };
     if (f.busyBlocking) return { ok: false, reason: 'The host is busy and its rules block restarts and shutdowns.' };
@@ -793,9 +863,10 @@ export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
     return { ok: true, reason: f.vmsRunning > 0 ? 'Its virtual machines are shut down neatly first.' : 'Will power off.' };
   }
   if (f.restart !== 'reboot') return { ok: false, reason: f.restart === 'restart-services' ? 'Only services need restarting, not the machine.' : 'No restart is needed.' };
+  if (f.thermalBlock) return { ok: false, reason: f.thermalBlock };
   if (f.blockers > 0) return { ok: false, reason: `A reboot is not safe: ${f.blockers} blocker${f.blockers === 1 ? '' : 's'} in the verdict.` };
   if (f.busyBlocking) return { ok: false, reason: 'The host is busy and its rules block restarts.' };
-  return { ok: true, reason: 'A reboot is recommended.' };
+  return { ok: true, reason: 'A reboot is recommended.', ...(f.thermalCaution ? { warning: f.thermalCaution } : {}) };
 }
 
 export interface FleetTotals {
@@ -808,16 +879,23 @@ export interface FleetTotals {
   daemonsOutdated: number;
   daemonsMissing: number;
   busy: number;
+  /** Hosts whose fan controller reports an alarm or protective cooling. */
+  thermalAlerts: number;
+  /** Hosts with a fan controller whose readings cannot be trusted right now (down, stale, no data). */
+  thermalUnwatched: number;
 }
 
 export function fleetTotals(rows: { status: HostStatus | undefined; freshness: DaemonFreshness; local: boolean; busy: number }[]): FleetTotals {
-  const t: FleetTotals = { hosts: rows.length, reachable: 0, updates: 0, security: 0, needRestart: 0, daemonsCurrent: 0, daemonsOutdated: 0, daemonsMissing: 0, busy: 0 };
+  const t: FleetTotals = { hosts: rows.length, reachable: 0, updates: 0, security: 0, needRestart: 0, daemonsCurrent: 0, daemonsOutdated: 0, daemonsMissing: 0, busy: 0, thermalAlerts: 0, thermalUnwatched: 0 };
   for (const r of rows) {
     if (r.status?.ok) {
       t.reachable += 1;
       t.updates += r.status.updates.length;
       t.security += r.status.updates.filter((u) => isSecurityRepo(u.repo)).length;
       if (restartNeeded(r.status)) t.needRestart += 1;
+      const hot = thermalNeedsAttention(r.status);
+      if (hot === 'alert') t.thermalAlerts += 1;
+      else if (hot === 'unwatched') t.thermalUnwatched += 1;
     }
     if (!r.local) {
       if (r.freshness === 'current') t.daemonsCurrent += 1;
@@ -876,7 +954,10 @@ export function fleetIssues(rows: FleetIssueInput[]): FleetIssue[] {
     if (full && full.percent >= 90) add(full.percent >= 95 ? 'down' : 'warn', `${full.mount === '/' ? 'The root disk' : `The disk at ${full.mount}`} is ${full.percent}% full.`, 'overview');
     const failed = s.services.filter((x) => x.active === 'failed').length;
     if (failed) add('down', `${plural1(failed, 'service has', 'services have')} failed.`, 'services');
-    if (r.restart === 'reboot') add('warn', 'A restart is recommended.', 'overview', { kind: 'reboot', label: 'Restart…' });
+    const t = s.thermal;
+    if (t?.state === 'alarm') add('down', `${t.headline}. A reboot is refused until it clears.`, 'overview');
+    else if (t && thermalNeedsAttention(s)) add('warn', t.state === 'elevated' ? `${t.headline}.` : `${t.caution ?? t.headline}`, 'overview');
+    if (r.restart === 'reboot') add('warn', 'A restart is recommended.', 'overview', t?.reboot_blocker ? undefined : { kind: 'reboot', label: 'Restart…' });
     const security = s.updates.filter((u) => isSecurityRepo(u.repo)).length;
     if (security) add('warn', `${plural1(security, 'security update is', 'security updates are')} waiting.`, 'updates', { kind: 'updates', label: 'Install updates' });
     if (!r.local && (r.freshness === 'outdated' || r.freshness === 'missing')) add('info', r.freshness === 'missing' ? 'The daemon is not installed.' : 'The daemon can be updated.', 'overview', { kind: 'daemon', label: r.freshness === 'missing' ? 'Install daemon' : 'Update daemon' });
@@ -971,6 +1052,7 @@ const GROUP_LABEL: Record<BulkKind, (n: number) => string> = {
   reboot: (n) => `Restart ${n} servers`,
   daemon: (n) => `Update the daemon on ${n} servers`,
   shutdown: (n) => `Shut down ${n} servers`,
+  settings: (n) => `Copy update settings to ${n} servers`,
 };
 
 /** When the same fix applies to two or more servers, one button for all of them. */
@@ -991,6 +1073,8 @@ export interface SetupInput {
   remote: number;
   withPassword: number;
   daemonsInstalled: number;
+  /** How many servers are known to have no daemon (the others that lack one could not be checked: unreachable, still checking). Defaults to all that lack one. */
+  daemonsMissing?: number;
   /** `valid`, `unsigned`, ... as the app reports the bundle; null when no bundle is built. */
   bundleSignature: string | null;
 }
@@ -1008,6 +1092,9 @@ export interface SetupStep {
 /** What is left before the app is fully useful. The first three are needed; signing is a safeguard. */
 export function setupSteps(i: SetupInput): SetupStep[] {
   const none = i.remote === 0;
+  const lacking = Math.max(0, i.remote - i.daemonsInstalled);
+  const missing = Math.min(lacking, i.daemonsMissing ?? lacking);
+  const unchecked = lacking - missing;
   return [
     { id: 'servers', title: 'Add your servers', detail: none ? 'Nothing but this device is listed yet.' : `${i.remote} server${i.remote === 1 ? '' : 's'} listed.`, done: !none, optional: false, cta: none ? { id: 'add', label: 'Add a server' } : null },
     {
@@ -1021,10 +1108,14 @@ export function setupSteps(i: SetupInput): SetupStep[] {
     {
       id: 'daemons',
       title: 'Install the daemon on each server',
-      detail: none ? 'After the servers are added.' : i.daemonsInstalled >= i.remote ? 'Running everywhere.' : `${i.daemonsInstalled} of ${i.remote} have it. It is what updates, restarts and agents go through.`,
+      detail: none
+        ? 'After the servers are added.'
+        : i.daemonsInstalled >= i.remote
+          ? 'Running everywhere.'
+          : `${i.daemonsInstalled} of ${i.remote} have it.${unchecked > 0 ? ` ${unchecked} could not be checked (unreachable or still checking).` : ''} It is what updates, restarts and agents go through.`,
       done: !none && i.daemonsInstalled >= i.remote,
       optional: false,
-      cta: !none && i.daemonsInstalled < i.remote ? { id: 'daemon', label: `Install on ${i.remote - i.daemonsInstalled}` } : null,
+      cta: !none && missing > 0 ? { id: 'daemon', label: `Install on ${missing}` } : null,
     },
     {
       id: 'signing',
@@ -1035,4 +1126,173 @@ export function setupSteps(i: SetupInput): SetupStep[] {
       cta: null,
     },
   ];
+}
+
+// ---- the account the daemon runs as -----------------------------------------------------------------------------------
+
+/** The account line of the daemon panel: which user and group, and whether Overseer made them. */
+export function accountText(a: AccountInfo | null | undefined): { who: string; origin: string; access: string } | null {
+  if (!a) return null;
+  const others = a.groups.filter((g) => g !== a.group);
+  const who = `${a.user} (group ${a.group}${others.length ? `; also ${others.join(', ')}` : ''})`;
+  const origin =
+    a.origin === 'created' ? 'Created by the Overseer installer' : a.origin === 'existing' ? 'An existing account Overseer only runs as' : 'Installed without a record, so it is not known who made it';
+  const names = [...a.allowed_users, ...a.allowed_groups.map((g) => `group ${g}`)];
+  const access = names.length ? `${names.join(', ')} (and root)` : 'only root';
+  return { who, origin, access };
+}
+
+/** What the uninstall dialog may offer about the account: only an account the installer created, and in the words the
+ * person confirms. Anything else is never offered for removal. */
+export function accountRemoval(a: AccountInfo | null | undefined): { offer: boolean; sentence: string; why: string } {
+  if (!a) return { offer: false, sentence: '', why: 'The account is not known: the daemon did not report it.' };
+  if (a.origin === 'created') {
+    return { offer: true, sentence: `Remove the ${a.user} service account and the ${a.group} group`, why: '' };
+  }
+  return {
+    offer: false,
+    sentence: '',
+    why: a.origin === 'existing' ? `${a.user} already existed before Overseer, so it is never removed.` : `Overseer cannot tell whether it created ${a.user}, so it is never removed.`,
+  };
+}
+
+/** Names the installer accepts for an account it creates or runs as (checked again on the host). */
+export const validAccountName = (n: string): boolean => /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(n) && n !== 'root';
+
+/** Split what a person typed ("alice, bob  ops") into distinct names, in the order given. */
+export function parseNames(text: string): string[] {
+  const out: string[] = [];
+  for (const n of text.split(/[\s,]+/)) if (n && !out.includes(n)) out.push(n);
+  return out;
+}
+
+/** Why a list of users and groups cannot be saved, in a sentence; empty when it can. The host checks again and also
+ * refuses names that do not exist there. */
+export function accessProblem(users: string[], groups: string[]): string {
+  if (users.length > 64 || groups.length > 64) return 'At most 64 users and 64 groups.';
+  const bad = [...users, ...groups].find((n) => !/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(n));
+  return bad ? `"${bad}" is not a usable user or group name.` : '';
+}
+
+/** The confirmation sentence for switching accounts, in words about what will and will not be created. */
+export function accountSwitchText(spec: AccountSpec, current: AccountInfo | null | undefined): { title: string; body: string } {
+  const from = current ? ` from ${current.user}` : '';
+  if (spec.mode === 'existing') {
+    return {
+      title: `Run the daemon as ${spec.user}`,
+      body: `Overseer will restart as ${spec.user}${from}. ${spec.user} already exists and is not changed. Nothing is created. If the daemon does not come back under it, the change is undone by itself.`,
+    };
+  }
+  return {
+    title: `Create ${spec.name} and run the daemon as it`,
+    body: `This creates a system account ${spec.name} and a group of the same name (it will not run if either already exists), then restarts Overseer as it${from}. ${current ? `${current.user} is left alone and is never removed.` : ''} If the daemon does not come back, the change is undone, but the new account is kept for you to remove.`,
+  };
+}
+
+/** The stages a run may leave out, with the words the options panel shows. Order is the order they run in. */
+export const SKIPPABLE_STAGES: { id: SkipStage; label: string; hint: string }[] = [
+  { id: 'autoremove', label: 'Remove unused packages', hint: 'apt autoremove --purge' },
+  { id: 'rc-purge', label: 'Purge leftover configuration', hint: 'packages removed earlier that left settings behind' },
+  { id: 'snap-refresh', label: 'Refresh snaps', hint: 'snap refresh' },
+  { id: 'snap-prune', label: 'Remove old snap revisions', hint: 'rollback copies kept by snapd; they can no longer be rolled back to' },
+  { id: 'firmware', label: 'Firmware', hint: 'fwupd handling' },
+];
+
+/** The options as the daemon wants them: defaults left out, skipped stages in run order and without repeats. */
+export function cleanRunOptions(o: { safe_upgrade?: boolean; autoclean?: boolean; skip?: SkipStage[] }): RunOptions {
+  const out: RunOptions = {};
+  if (o.safe_upgrade) out.safe_upgrade = true;
+  if (o.autoclean) out.autoclean = true;
+  const skip = SKIPPABLE_STAGES.map((s) => s.id).filter((id) => o.skip?.includes(id));
+  if (skip.length) out.skip = skip;
+  return out;
+}
+
+export function isDefaultRunOptions(o: RunOptions): boolean {
+  return Object.keys(cleanRunOptions(o)).length === 0;
+}
+
+/** What the options mean, one phrase each, for the confirmation and the panel's summary. Empty for the defaults. */
+export function runOptionPhrases(o: RunOptions): string[] {
+  const c = cleanRunOptions(o);
+  const out: string[] = [];
+  if (c.safe_upgrade) out.push('upgrade without removing any installed package');
+  if (c.autoclean) out.push('clean only obsolete cache files');
+  for (const id of c.skip ?? []) out.push(`skip “${SKIPPABLE_STAGES.find((s) => s.id === id)?.label ?? id}”`);
+  return out;
+}
+
+// ---- per-device update settings (saved on the host, used by every run) -----------------------------------------
+
+export function defaultUpdateSettings(): UpdateSettings {
+  return { upgrade_mode: 'full', cache_clean: 'all', skip: [], locks: [] };
+}
+
+/** The same settings with the stages in run order and the locks by name, so equal settings compare equal. */
+export function normalizeSettings(s: UpdateSettings): UpdateSettings {
+  const order = SKIPPABLE_STAGES.map((x) => x.id);
+  return {
+    upgrade_mode: s.upgrade_mode,
+    cache_clean: s.cache_clean,
+    skip: order.filter((id) => s.skip.includes(id)),
+    locks: [...s.locks].sort((a, b) => a.package.localeCompare(b.package)).map((l) => ({ package: l.package, ...(l.version ? { version: l.version } : {}), ...(l.since ? { since: l.since } : {}) })),
+  };
+}
+
+export function sameSettings(a: UpdateSettings, b: UpdateSettings): boolean {
+  return JSON.stringify(normalizeSettings(a)) === JSON.stringify(normalizeSettings(b));
+}
+
+/** What saving would do, one plain sentence per change; empty when nothing differs. Locks say what happens at once. */
+export function settingsChanges(before: UpdateSettings, after: UpdateSettings): string[] {
+  const out: string[] = [];
+  if (before.upgrade_mode !== after.upgrade_mode) out.push(after.upgrade_mode === 'safe' ? 'Upgrades will never remove an installed package.' : 'Upgrades may remove packages again (full upgrade).');
+  if (before.cache_clean !== after.cache_clean) out.push(after.cache_clean === 'obsolete' ? 'The download cache will keep still-current packages.' : 'The whole download cache will be cleaned.');
+  for (const s of SKIPPABLE_STAGES) {
+    const was = before.skip.includes(s.id);
+    const now = after.skip.includes(s.id);
+    if (!was && now) out.push(`“${s.label}” will no longer run.`);
+    if (was && !now) out.push(`“${s.label}” will run again.`);
+  }
+  const names = (x: UpdateSettings) => new Set(x.locks.map((l) => l.package));
+  for (const l of after.locks) if (!names(before).has(l.package)) out.push(`Lock ${l.package}: held at the version installed now, at once. Updates skip it until you unlock it.`);
+  for (const l of before.locks) if (!names(after).has(l.package)) out.push(`Unlock ${l.package}: it can be updated again.`);
+  return out;
+}
+
+const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+(:[a-z0-9-]{1,16})?$/;
+
+/** Why this text cannot be locked as an application; empty when it can. Mirrors the host's check, which has the last word. */
+export function lockProblem(text: string, locks: PackageLock[]): string {
+  const name = text.trim();
+  if (!name) return '';
+  if (name.length > 128 || !PACKAGE_NAME.test(name)) return 'Use the package name exactly as apt shows it: lowercase letters, digits, + - . (no wildcards).';
+  if (locks.some((l) => l.package === name)) return `${name} is already locked.`;
+  return '';
+}
+
+/** The hand-written rules in a policy file, one sentence each (they are shown, never changed or copied by the settings card). */
+export function handRuleLines(file: SettingsInfo['file'] | null | undefined): string[] {
+  if (!file) return [];
+  const out: string[] = [];
+  if (file.hold.length) out.push(`Locked by hand: ${file.hold.join(', ')}`);
+  if (file.skip.length) out.push(`Stages turned off by hand: ${file.skip.join(', ')}`);
+  if (file.upgrade_mode) out.push(`Upgrade mode set by hand: ${file.upgrade_mode}`);
+  if (file.cache_clean) out.push(`Cache cleaning set by hand: ${file.cache_clean}`);
+  return out;
+}
+
+/** The stages and modes the device already forces on every run (its saved settings and any hand-written rules). */
+export function deviceFloors(info: SettingsInfo | null): { safe: boolean; autoclean: boolean; skip: Set<SkipStage> } {
+  if (!info) return { safe: false, autoclean: false, skip: new Set() };
+  const skip = new Set<SkipStage>(info.managed.skip);
+  for (const n of info.file.skip) {
+    const s = SKIPPABLE_STAGES.find((x) => x.id === n);
+    if (s) skip.add(s.id);
+  }
+  return {
+    safe: info.managed.upgrade_mode === 'safe' || info.file.upgrade_mode === 'safe',
+    autoclean: info.managed.cache_clean === 'obsolete' || info.file.cache_clean === 'obsolete',
+    skip,
+  };
 }

@@ -1,0 +1,78 @@
+/* BusyCard.svelte: styles (class prefix `busy-`). */
+.busy-card {
+  padding: 0.8rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin-bottom: 1.2rem;
+}
+.busy-card.busy-on {
+  border-color: var(--restart);
+  background: var(--restart-bg);
+}
+.busy-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 0.4rem;
+}
+.busy-card .eyebrow {
+  margin: 0;
+}
+.busy-card.busy-on .eyebrow {
+  color: var(--restart);
+}
+.busy-ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.busy-li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+.busy-tag {
+  flex: none;
+  min-width: 4.4rem;
+  text-align: center;
+  background: var(--surface);
+  color: var(--restart);
+}
+.busy-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.busy-detail {
+  color: var(--muted);
+}
+.busy-note {
+  margin: 0.6rem 0 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.busy-idle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: baseline;
+  margin: 0 0 1.2rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+.busy-idle b {
+  color: var(--text);
+}
+.busy-idle .busy-ok {
+  color: var(--ok);
+}
+.busy-link {
+  font-size: var(--fs-sm);
+}

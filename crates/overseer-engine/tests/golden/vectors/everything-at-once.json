@@ -1,0 +1,296 @@
+{
+ "files": {
+  "/etc/os-release": "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nNAME=\"Ubuntu\"\n",
+  "/var/run/reboot-required": "",
+  "/var/run/reboot-required.pkgs": "linux-base\n"
+ },
+ "hostname": "testhost",
+ "hours_ago": {
+  "/var/lib/apt/periodic/update-success-stamp": 60.0
+ },
+ "kernel": "7.0.0-43-generic",
+ "name": "everything-at-once",
+ "options": {
+  "full": true,
+  "skip": []
+ },
+ "plan": {
+  "doc": {
+   "apt": {
+    "autoremove": [
+     {
+      "kind": "Remv",
+      "new": null,
+      "old": "1",
+      "package": "old"
+     }
+    ],
+    "fix_broken": [],
+    "full_upgrade": true,
+    "holds_missing": [
+     "nvidia-driver-580"
+    ],
+    "index_age_hours": 60.0,
+    "rc_purge": {
+     "eligible": [
+      "gone"
+     ],
+     "protected": []
+    },
+    "upgrade": [
+     {
+      "kind": "Inst",
+      "new": "590.1",
+      "old": "580.1",
+      "package": "nvidia-driver-590"
+     },
+     {
+      "kind": "Inst",
+      "new": "2",
+      "old": "1",
+      "package": "bar"
+     }
+    ]
+   },
+   "exit_code": 3,
+   "mode": "plan",
+   "notes": [
+    "package indexes are 60 hours old; this plan reflects cached state"
+   ],
+   "os": "Ubuntu 26.04 LTS",
+   "pending": true,
+   "policy": {
+    "rules": [
+     "hold: nvidia-*",
+     "protect: linux-image-generic",
+     "limit: nvidia-driver-* < 581",
+     "require-service: docker.service",
+     "never-restart: ollama.service",
+     "restart-note: Run vm-shutdown first."
+    ],
+    "skipped_stages": [],
+    "source": "test.policy",
+    "unattended_full_blocked_by": null
+   },
+   "reboot": {
+    "packages": [
+     "linux-base"
+    ],
+    "required": true
+   },
+   "schema_version": 1,
+   "snap": {
+    "available": false,
+    "error": null,
+    "prune": [],
+    "prune_skipped": [],
+    "refresh": [],
+    "refresh_error": null,
+    "refresh_skipped": []
+   },
+   "system": {
+    "dkms_problems": [
+     "nvidia-srv is not installed for kernel 7.0.0-44-generic (built)"
+    ],
+    "firmware": {
+     "available": true,
+     "error": null,
+     "mode": "report",
+     "updates": [
+      {
+       "available": "459",
+       "current": "371",
+       "device": "UEFI dbx"
+      }
+     ]
+    },
+    "kernel": {
+     "newest_installed": "7.0.0-44-generic",
+     "reboot_needed": true,
+     "running": "7.0.0-43-generic"
+    },
+    "required_services_down": [
+     "docker.service"
+    ],
+    "restart_services": [
+     "docker.service",
+     "ollama.service",
+     "dbus.service"
+    ]
+   },
+   "violations": [
+    {
+     "detail": "would install 590.1, outside limit < 581",
+     "hint": "to keep nvidia-driver-590 at its current version, add the rule: hold nvidia-driver-590",
+     "kind": "limit",
+     "package": "nvidia-driver-590",
+     "rule": "test.policy:2",
+     "stage": "upgrade"
+    }
+   ]
+  },
+  "exit": 3
+ },
+ "plan_commands": [
+  "apt-get --simulate --fix-broken install",
+  "apt-get --simulate autoremove --purge",
+  "apt-get --simulate full-upgrade",
+  "apt-mark showhold",
+  "dkms status",
+  "dpkg --compare-versions 590.1 lt 581",
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*",
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n",
+  "fwupdmgr get-updates --json",
+  "needrestart -b -r l",
+  "systemctl is-active docker.service"
+ ],
+ "policy": "protect linux-image-generic\nlimit nvidia-driver-* < 581\nhold nvidia-*\nrequire-service docker.service\nrestart-note \"Run vm-shutdown first.\"\nnever-restart ollama.service\n",
+ "replies": {
+  "apt-get --simulate --fix-broken install": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-get --simulate autoremove --purge": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "Remv old [1]\n"
+  },
+  "apt-get --simulate full-upgrade": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "Inst nvidia-driver-590 [580.1] (590.1 repo [amd64])\nInst bar [1] (2 repo [amd64])\n"
+  },
+  "apt-get --simulate upgrade --with-new-pkgs": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-mark showhold": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "dkms status": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "nvidia-srv/580, 7.0.0-43-generic, x86_64: installed\nnvidia-srv/580, 7.0.0-44-generic, x86_64: built\n"
+  },
+  "docker ps --format {{.Names}}": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "ollama\nweb\n"
+  },
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "linux-image-7.0.0-43-generic \tii \nlinux-image-7.0.0-44-generic \tii \n"
+  },
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "ii \tnvidia-driver-580\nrc \tgone\n"
+  },
+  "fwupdmgr get-updates --json": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "{\"Devices\": [{\"Name\": \"UEFI dbx\", \"Version\": \"371\", \"Releases\": [{\"Version\": \"459\"}]}, {\"Name\": \"Fixed device\", \"Version\": \"1.0\"}]}"
+  },
+  "lspci -nn": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "needrestart -b -r l": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "NEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: docker.service\nNEEDRESTART-SVC: ollama.service\nNEEDRESTART-SVC: dbus.service\n"
+  },
+  "nvidia-smi --query-gpu=name --format=csv,noheader": {
+   "rc": 127,
+   "stderr": "",
+   "stdout": ""
+  },
+  "nvidia-smi -L": {
+   "rc": 18,
+   "stderr": "Failed to initialize NVML: Driver/library version mismatch\n",
+   "stdout": ""
+  },
+  "systemctl is-active docker.service": {
+   "rc": 3,
+   "stderr": "",
+   "stdout": "failed\n"
+  },
+  "virsh -c qemu:///system list --name": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "win-guest\nmacOS\n\n"
+  }
+ },
+ "root": true,
+ "tools": [
+  "dkms",
+  "docker",
+  "fwupdmgr",
+  "lspci",
+  "needrestart",
+  "nvidia-smi",
+  "virsh"
+ ],
+ "verdict": {
+  "exit": 12,
+  "restart": {
+   "action": "reboot",
+   "blockers": [
+    "DKMS: nvidia-srv is not installed for kernel 7.0.0-44-generic (built); a reboot would leave the device without its driver"
+   ],
+   "guests_stopped_first": [
+    "libvirt:win-guest",
+    "libvirt:macOS",
+    "docker:ollama",
+    "docker:web"
+   ],
+   "headline": "reboot recommended: a package asked for a reboot (linux-base) (+4 more)",
+   "kernel": {
+    "newest_installed": "7.0.0-44-generic",
+    "reboot_needed": true,
+    "running": "7.0.0-43-generic"
+   },
+   "next_steps": [
+    "sudo update-clean --restart reboot"
+   ],
+   "notes": [
+    "Run vm-shutdown first."
+   ],
+   "packages": [
+    "linux-base"
+   ],
+   "reasons": [
+    "a package asked for a reboot (linux-base)",
+    "running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic",
+    "NVIDIA driver libraries are newer than the loaded kernel module",
+    "ollama.service cannot be restarted safely while the system runs",
+    "dbus.service cannot be restarted safely while the system runs"
+   ],
+   "reboot_safe": false,
+   "services": [
+    "docker.service",
+    "ollama.service",
+    "dbus.service"
+   ],
+   "services_known": true,
+   "unsafe_services": [
+    "ollama.service",
+    "dbus.service"
+   ]
+  }
+ },
+ "verdict_commands": [
+  "dkms status",
+  "docker ps --format {{.Names}}",
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*",
+  "needrestart -b -r l",
+  "nvidia-smi -L",
+  "virsh -c qemu:///system list --name"
+ ]
+}

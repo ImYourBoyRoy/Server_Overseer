@@ -1,0 +1,234 @@
+/* UpdateSettingsCard.svelte: per-device update settings and locked applications (class prefix `ups-`). */
+.ups-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  padding: var(--sp-5) var(--sp-6);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.ups-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-5);
+}
+.ups-h {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.ups-p {
+  margin: 0;
+}
+.ups-lead {
+  font-size: var(--fs-sm);
+  margin-top: 0.15rem;
+}
+.ups-note {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-sm);
+  background: var(--tone-bg);
+  color: var(--tone);
+}
+.ups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--sp-5);
+}
+.ups-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.ups-label {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.ups-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+.ups-empty {
+  font-size: var(--fs-sm);
+  padding: var(--sp-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* two or three exclusive choices, side by side */
+.ups-seg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.ups-seg-opt {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+.ups-seg-opt input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.ups-seg-opt span {
+  display: block;
+  padding: 0.3rem 0.95rem;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.ups-seg-opt:hover input:not(:disabled):not(:checked) + span {
+  color: var(--text);
+}
+.ups-seg-opt input:checked + span {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow);
+}
+.ups-seg-opt input:disabled + span {
+  opacity: 0.55;
+  cursor: default;
+}
+.ups-seg-opt input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* on/off switches for the steps */
+.ups-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: var(--sp-2) var(--sp-5);
+}
+.ups-switch {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  cursor: pointer;
+}
+.ups-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.ups-track {
+  flex: none;
+  position: relative;
+  width: 2.2rem;
+  height: 1.25rem;
+  margin-top: 0.1rem;
+  border-radius: var(--radius-pill);
+  background: var(--border-ctl);
+  transition: background 0.15s;
+}
+.ups-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(1.25rem - 4px);
+  height: calc(1.25rem - 4px);
+  border-radius: var(--radius-round);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transition: transform 0.15s;
+}
+.ups-switch input:checked + .ups-track {
+  background: var(--ok);
+}
+.ups-switch input:checked + .ups-track::after {
+  transform: translateX(0.95rem);
+}
+.ups-switch input:focus-visible + .ups-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ups-switch input:disabled + .ups-track {
+  opacity: 0.55;
+}
+.ups-switch-text {
+  font-size: var(--fs-md);
+}
+
+/* the copy button sits at the far left of the footer, with the reason it is disabled beside it */
+.ups-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-right: auto;
+  min-width: 0;
+}
+
+/* locked applications */
+.ups-locks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+  gap: var(--sp-3);
+}
+.ups-lock {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.ups-lock-icon {
+  flex: none;
+  font-size: 1.1rem;
+}
+.ups-lock-what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ups-lock-meta {
+  font-size: var(--fs-xs);
+}
+.ups-unlock {
+  flex: none;
+  padding: 0.15rem 0.7rem;
+  font-size: var(--fs-sm);
+}
+.ups-add {
+  display: flex;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.ups-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+.ups-why {
+  text-align: right;
+}
+.ups-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+}

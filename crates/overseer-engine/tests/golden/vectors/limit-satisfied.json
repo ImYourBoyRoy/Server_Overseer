@@ -1,0 +1,156 @@
+{
+ "files": {},
+ "hostname": "testhost",
+ "hours_ago": {},
+ "kernel": "7.0.0-43-generic",
+ "name": "limit-satisfied",
+ "options": {
+  "full": true,
+  "skip": []
+ },
+ "plan": {
+  "doc": {
+   "apt": {
+    "autoremove": [],
+    "fix_broken": [],
+    "full_upgrade": true,
+    "holds_missing": [],
+    "index_age_hours": null,
+    "rc_purge": {
+     "eligible": [],
+     "protected": []
+    },
+    "upgrade": [
+     {
+      "kind": "Inst",
+      "new": "9.0",
+      "old": "1.0",
+      "package": "foo"
+     }
+    ]
+   },
+   "exit_code": 10,
+   "mode": "plan",
+   "notes": [
+    "could not determine package index age"
+   ],
+   "os": "unknown OS",
+   "pending": true,
+   "policy": {
+    "rules": [
+     "limit: foo < 20",
+     "limit: foo >= 1"
+    ],
+    "skipped_stages": [],
+    "source": "test.policy",
+    "unattended_full_blocked_by": null
+   },
+   "reboot": {
+    "packages": [],
+    "required": false
+   },
+   "schema_version": 1,
+   "snap": {
+    "available": false,
+    "error": null,
+    "prune": [],
+    "prune_skipped": [],
+    "refresh": [],
+    "refresh_error": null,
+    "refresh_skipped": []
+   },
+   "system": {
+    "dkms_problems": [],
+    "firmware": {
+     "available": false,
+     "error": null,
+     "mode": "report",
+     "updates": []
+    },
+    "kernel": {
+     "newest_installed": null,
+     "reboot_needed": false,
+     "running": "7.0.0-43-generic"
+    },
+    "required_services_down": [],
+    "restart_services": null
+   },
+   "violations": []
+  },
+  "exit": 10
+ },
+ "plan_commands": [
+  "apt-get --simulate --fix-broken install",
+  "apt-get --simulate autoremove --purge",
+  "apt-get --simulate full-upgrade",
+  "dpkg --compare-versions 9.0 ge 1",
+  "dpkg --compare-versions 9.0 lt 20",
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*",
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n"
+ ],
+ "policy": "limit foo < 20\nlimit foo >= 1\n",
+ "replies": {
+  "apt-get --simulate --fix-broken install": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-get --simulate autoremove --purge": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-get --simulate full-upgrade": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": "Inst foo [1.0] (9.0 repo [amd64])\n"
+  },
+  "apt-get --simulate upgrade --with-new-pkgs": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-mark showhold": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  }
+ },
+ "root": false,
+ "tools": [],
+ "verdict": {
+  "exit": 0,
+  "restart": {
+   "action": "none",
+   "blockers": [],
+   "guests_stopped_first": [],
+   "headline": "no restart needed",
+   "kernel": {
+    "newest_installed": null,
+    "reboot_needed": false,
+    "running": "7.0.0-43-generic"
+   },
+   "next_steps": [],
+   "notes": [],
+   "packages": [],
+   "reasons": [],
+   "reboot_safe": true,
+   "services": [],
+   "services_known": false,
+   "unsafe_services": []
+  }
+ },
+ "verdict_commands": [
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*"
+ ]
+}

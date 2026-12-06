@@ -1,9 +1,10 @@
 //! The CLI's pieces: connecting, following a job, and turning replies into readable text.
 
 pub mod mcp;
+pub mod schedule;
 
 use overseer_proto::client::Client;
-use overseer_proto::{BusyItem, JobRecord, JobState, Policy, StatusInfo, Task, TaskKind};
+use overseer_proto::{BusyItem, JobRecord, JobState, Policy, SettingsInfo, StatusInfo, Task, TaskKind};
 use serde_json::Value;
 use std::path::Path;
 use tokio::io::BufReader;
@@ -15,6 +16,13 @@ pub type SocketClient = Client<BufReader<OwnedReadHalf>, OwnedWriteHalf>;
 pub async fn connect(socket: &Path) -> std::io::Result<SocketClient> {
     let (r, w) = UnixStream::connect(socket).await?.into_split();
     Ok(Client::new(BufReader::new(r), w))
+}
+
+/// Text from a server for a terminal: package names, descriptions, task notes and job logs are data written by other
+/// programs, so a control character in them (an escape sequence that moves the cursor, rewrites a line or sets the window
+/// title) is shown as an escape instead of being sent to the terminal. Line breaks and tabs stay as they are.
+pub fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
 /// `YYYY-MM-DD HH:MM:SSZ` from a unix timestamp (UTC), with no date library.
@@ -35,18 +43,61 @@ pub fn time(ts: u64) -> String {
 }
 
 pub fn status(s: &StatusInfo) -> String {
-    let mut out = format!(
-        "overseerd {} on {}\nengine: {}\nqueue: {}\n",
-        s.daemon_version,
-        s.host,
-        s.engine.as_deref().unwrap_or("not available"),
-        if s.held { "HELD (new jobs are refused)" } else { "open" }
-    );
+    let mut out =
+        format!("overseerd {} on {}\nqueue: {}\n", s.daemon_version, s.host, if s.held { "HELD (new jobs are refused)" } else { "open" });
+    if let Some(a) = &s.account {
+        out.push_str(&account(a));
+    }
     match &s.running {
         Some(j) => out.push_str(&format!("running: {} {} (started {}, by {})\n", j.id, j.summary, time(j.started), j.requested_by)),
         None => out.push_str("running: nothing\n"),
     }
     out
+}
+
+/// The account the daemon runs as, who may call it, what it replaced and anything to know about the last change.
+pub fn account(a: &overseer_proto::AccountInfo) -> String {
+    use overseer_proto::AccountOrigin;
+    let origin_text = |o: &AccountOrigin| match o {
+        AccountOrigin::Created => "created by the Overseer installer",
+        AccountOrigin::Existing => "an existing account",
+        AccountOrigin::Unknown => "origin not recorded",
+    };
+    let mut out = format!("runs as: {} (uid {}), group {}, {}\n", a.user, a.uid, a.group, origin_text(&a.origin));
+    if a.groups.len() > 1 {
+        out.push_str(&format!("account groups: {}\n", a.groups.join(", ")));
+    }
+    let who: Vec<String> = a.allowed_users.iter().cloned().chain(a.allowed_groups.iter().map(|g| format!("group {g}"))).collect();
+    out.push_str(&format!("may call it: root{}\n", if who.is_empty() { String::new() } else { format!(", {}", who.join(", ")) }));
+    if let Some(p) = &a.previous {
+        out.push_str(&format!(
+            "previous account: {} ({}); it is still on the host and Overseer does not remove it\n",
+            p.user,
+            origin_text(&p.origin)
+        ));
+    }
+    if let Some(n) = &a.note {
+        out.push_str(&format!("note: {n}\n"));
+    }
+    out
+}
+
+/// The access lists after adding and removing names (order kept, duplicates dropped, a name in both lists is removed).
+pub fn adjusted_access(
+    current: (&[String], &[String]),
+    add: (&[String], &[String]),
+    remove: (&[String], &[String]),
+) -> (Vec<String>, Vec<String>) {
+    let apply = |cur: &[String], add: &[String], rem: &[String]| {
+        let mut out: Vec<String> = Vec::new();
+        for n in cur.iter().chain(add) {
+            if !rem.contains(n) && !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        out
+    };
+    (apply(current.0, add.0, remove.0), apply(current.1, add.1, remove.1))
 }
 
 pub fn jobs(list: &[JobRecord]) -> String {
@@ -195,10 +246,67 @@ pub fn busy(items: &[BusyItem], blocking: bool) -> String {
     out
 }
 
+/// A device's update settings, as `overseer settings show` prints them.
+pub fn settings(i: &SettingsInfo) -> String {
+    let m = &i.managed;
+    let mut out =
+        format!("update settings (policy file {}{}, revision {})\n", i.path, if i.exists { "" } else { ", not created yet" }, i.revision);
+    out.push_str(&format!(
+        "  upgrade:  {}\n  cache:    {}\n",
+        match m.upgrade_mode {
+            overseer_proto::UpgradeMode::Full => "full-upgrade (may remove packages)",
+            overseer_proto::UpgradeMode::Safe => "safe (never removes a package)",
+        },
+        match m.cache_clean {
+            overseer_proto::CacheClean::All => "clean the whole download cache",
+            overseer_proto::CacheClean::Obsolete => "clean only obsolete downloads",
+        }
+    ));
+    let skips: Vec<&str> = m.skip.iter().map(|s| s.name()).collect();
+    out.push_str(&format!("  skipped stages: {}\n", if skips.is_empty() { "(none)".into() } else { skips.join(", ") }));
+    if m.locks.is_empty() {
+        out.push_str("  locked applications: (none)\n");
+    } else {
+        out.push_str("  locked applications:\n");
+        for l in &m.locks {
+            let held = if i.locks_applied.iter().any(|p| p == l.package.as_str()) { "held" } else { "NOT held by the package manager" };
+            out.push_str(&format!(
+                "    {}  {}{}  [{held}]\n",
+                l.package,
+                l.version.as_deref().map(|v| format!("at {v}")).unwrap_or_else(|| "version not recorded".into()),
+                l.since.as_deref().map(|d| format!(", since {d}")).unwrap_or_default()
+            ));
+        }
+    }
+    let f = &i.file;
+    if !f.hold.is_empty() || !f.skip.is_empty() || f.upgrade_mode.is_some() || f.cache_clean.is_some() {
+        out.push_str(&format!(
+            "  also set by hand in the file (not changed here): hold [{}] skip [{}]{}{}\n",
+            f.hold.join(" "),
+            f.skip.join(" "),
+            f.upgrade_mode.map(|m| format!(" upgrade-mode {}", m.name())).unwrap_or_default(),
+            f.cache_clean.map(|m| format!(" cache-clean {}", m.name())).unwrap_or_default()
+        ));
+    }
+    if !i.writable {
+        out.push_str(&format!("  READ-ONLY: {}\n", i.note));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn terminal_control_characters_from_a_server_are_shown_not_sent() {
+        assert_eq!(printable("plain text\twith a tab\nand a line"), "plain text\twith a tab\nand a line");
+        assert_eq!(printable("\u{1b}[2J\u{1b}]0;title\u{7}done\r"), "\\u{1b}[2J\\u{1b}]0;title\\u{7}done\\r");
+        assert_eq!(printable("héllo ✓"), "héllo ✓");
+        let doc = json!({"pending":true,"apt":{"upgrade":[{"package":"evil\u{1b}[31m","old":"1","new":"2"}]}});
+        assert!(!printable(&plan(&doc)).contains('\u{1b}'));
+    }
 
     #[test]
     fn formats_unix_times_in_utc() {
@@ -227,5 +335,22 @@ mod tests {
         assert_eq!(exit_code(JobState::Ok), 0);
         assert_eq!(exit_code(JobState::Failed), 1);
         assert_eq!(exit_code(JobState::Interrupted), 130);
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::adjusted_access;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn adding_and_removing_keep_order_and_drop_duplicates() {
+        let (u, g) = adjusted_access((&v(&["alice", "bob"]), &v(&["ops"])), (&v(&["carol", "alice"]), &v(&["dev"])), (&v(&["bob"]), &[]));
+        assert_eq!((u, g), (v(&["alice", "carol"]), v(&["ops", "dev"])));
+        let (u, g) = adjusted_access((&v(&["alice"]), &[]), (&[], &[]), (&v(&["alice"]), &[]));
+        assert!(u.is_empty() && g.is_empty());
     }
 }

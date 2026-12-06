@@ -1,0 +1,19 @@
+/* ConfirmDialog.svelte: styles (class prefix `confirm-`). */
+.confirm-body p {
+  margin: 0.4rem 0;
+}
+.confirm-body ul {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+  max-height: 12rem;
+  overflow: auto;
+}
+.confirm-type {
+  margin: 0.8rem 0 0;
+}
+.confirm-input {
+  font-family: var(--mono);
+}
+.confirm-blocked {
+  margin: 1em 0;
+}

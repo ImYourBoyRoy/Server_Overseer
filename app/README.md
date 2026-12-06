@@ -24,6 +24,24 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
   says when a run ends (a switch under Past runs turns it off). "Leave out" removes a
   server from bulk actions without removing it; "Back up app settings" copies the settings files (not passwords).
   The bulk actions have only been tested against fakes and a mock host, not on real hosts.
+- **Update settings and copying them:** the Updates tab's card keeps a device's upgrade mode, cache cleaning, the steps that run
+  and its locked applications (held at the installed version) in a marked block of its policy file. **Copy to...** on the card, or
+  **Copy update settings...** in the fleet action bar, copies those four items from one server to others: it reads every server
+  afresh, shows each one's exact result in the card's own sentences, and writes nothing until you confirm. Only package **names**
+  travel; each server stamps its own version and date, and rules written by hand are never copied. By default it **adds** to what a
+  server has; "Make identical" would also release the server's own locks and turned-off steps, names each one and needs a typed phrase.
+  A lock for a package that is not installed on a server is skipped; one with a pending security update, or at a different version,
+  starts unticked. It runs as a tracked run (4 at a time, stops after 2 failures, 1 canary first), a server that is busy or unreachable
+  is skipped and can be retried, and **Undo this copy** (on the run, in its history) restores the servers that still hold what the
+  copy wrote and reports the rest as "moved on". Only against fakes and a mock backend so far.
+- **Schedules (preview only):** each server's Schedules tab drafts a schedule (a pattern: every day, selected weekdays, days of the
+  month, a weekday of the month, once, or every few hours; one to four times; a time zone; a random delay; an optional window; days it
+  does not run; what it does) or takes a pasted document, and shows what it means in a sentence, any findings (errors, warnings, notes,
+  each with a symbol and a word) and a table of the next runs in the server's local time and in UTC. The daemon does the calendar maths
+  when it advertises `schedule-preview/1` in its status; otherwise (or if you ask) this computer does, and the answer says "Computed
+  here, not by the server". **Nothing is saved and nothing fires**; saving schedules is a later slice (`docs/SCHEDULES.md`). The
+  draft is kept in memory per server while the window is open, so switching tabs does not lose it. Only against fakes and unit
+  tests so far; the real window was not driven.
 - **AI agents:** requests an AI agent files through `overseer mcp` wait here (with what the agent said it is for,
   shown as untrusted text) until you approve or deny them; approving runs exactly the typed operation the agent
   filed. Per server you choose, separately for updates and for restarts/reboots/shutdowns/services, whether requests
@@ -85,7 +103,7 @@ on Linux, the WebKitGTK 4.1 development packages.
 ```bash
 cd app
 pnpm install
-cargo tauri dev                    # live-reload development window
+pnpm run tauri:dev               # live-reload development window (dev server on port 5273, so it does not clash with other Vite projects on 5173)
 cargo tauri build --no-bundle      # release binary: src-tauri/target/release/server-overseer
 ./src-tauri/target/release/server-overseer
 ```
@@ -93,9 +111,9 @@ cargo tauri build --no-bundle      # release binary: src-tauri/target/release/se
 ## Checks
 
 ```bash
-pnpm run check                     # svelte-check + TypeScript (app, node config, tests)
-pnpm test                          # status-logic tests (Node's built-in runner, 50)
-cd src-tauri && cargo test --lib   # backend tests (73, 8 ignored): inventory, SSH, probe, accounts, installer
+pnpm run check                     # svelte-check + TypeScript (app, node config, tests) + scripts/check-css.mjs
+pnpm test                          # status-logic tests (Node's built-in runner, 191)
+cd src-tauri && cargo test --lib   # backend tests (91, 8 ignored): inventory, SSH, probe, accounts, installer
 # The ignored tests touch real hosts read-only and need OVERSEER_TEST_HOST (and OVERSEER_TEST_ADDR):
 OVERSEER_TEST_HOST=<inventory id> cargo test --lib -- --ignored --nocapture
 ```
@@ -105,9 +123,65 @@ OVERSEER_TEST_HOST=<inventory id> cargo test --lib -- --ignored --nocapture
 | Path | What |
 |---|---|
 | `src/` | Svelte 5 + TypeScript UI (`App.svelte`, `lib/HostCard.svelte`, `lib/HostDetail.svelte`, `lib/derive.ts`) |
+| `src/lib/schedule.ts`, `schedulework.svelte.ts`, `SchedulesTab.svelte`, `ScheduleBuilder.svelte`, `SchedulePreview.svelte` | the preview-only Schedules tab (pure draft-to-document core, per-server draft kept in memory, form, preview) |
+| `src/lib/explain.ts` | a daemon refusal as one plain sentence (what "changed since you looked" means depends on what was being changed) |
+| `src/lib/joblog.ts` | reading a job's output in chunks until it is drained (the daemon says `done` only when the job ended and nothing is left) |
+| `src/lib/contrast.test.ts` | reads the real token files and fails if a palette edit drops below WCAG AA (4.5:1 text, 3:1 control borders) in either theme |
+| `src-tauri/src/schedule.rs` | the local schedule preview (`schedule_preview_local`), run on the golden vectors in `cargo test --lib` |
+| `src/styles/` | all CSS: tokens, themes, base, shared classes, `components/`, `views/` (see Styling) |
+| `scripts/check-css.mjs` | fails if CSS appears outside `src/styles`; warns about unused or undefined classes |
 | `src-tauri/src/inventory.rs` | reads and validates the inventory |
 | `src-tauri/src/ssh.rs` | runs the fixed script over `ssh` (or locally), classifies failures |
 | `src-tauri/src/probe.rs` | the fixed probe script and its parser, with a test that it contains no mutating command |
 | `src-tauri/icon-source/icon.svg` | icon source; `cargo tauri icon icon-source/icon.svg` regenerates all sizes |
 
 Bundle id: `com.imyourboyroy.overseer` (the final product name may change).
+
+## Styling
+
+All CSS lives under `src/styles/`. There is no `<style>` block in any `.svelte` file, no CSS or inline style in `.ts` or
+`.rs` files, and no stylesheet other than the one `src/main.ts` imports (`styles/index.css`, which `@import`s the rest once).
+`scripts/check-css.mjs` (part of `pnpm run check`, so CI runs it) enforces this.
+
+| File | What it holds |
+|---|---|
+| `tokens.css` | every color, radius, type size, weight, spacing step, shadow and z-index, as custom properties on `:root`. Light is the default. |
+| `themes/dark.css` | the dark palette: applies when the system prefers dark (unless `data-theme="light"`) or when `<html data-theme="dark">`. |
+| `base.css` | reset, element defaults at zero specificity (`:where()`), focus ring, `prefers-reduced-motion`, the `.sr` helper |
+| `buttons.css` `forms.css` `dialog.css` `tables.css` | one shared definition each: `.btn` family, `.chip-btn`, `.split-chip`, `.btn-row`; form controls and `.field`; `.dialog`; `.tbl` |
+| `ui.css` | tone classes (`tone-ok`, `tone-down`, ...), `.badge`, `.pill`, `.banner`, `.dot`, `.gauge`, `.eyebrow`, `.card`, `.dashed`, `.flex-row`, `.flex-col` |
+| `layout.css` | the app shell (header, sidebar, main) |
+| `components/*.css`, `views/*.css` | rules for one component or page, each class prefixed with the component's short name (`fleet-`, `ov-`, `run-`, ...) |
+| `utilities.css` | a few single-purpose helpers (`.muted`, `.small`, `.mono`, `.m-0`, ...), loaded last so they win |
+
+**Themes.** A theme is only a token file. To add one, copy `themes/dark.css`, change the selector to
+`:root[data-theme='name']`, change the values, and add one `@import` to `index.css`. Set `document.documentElement.dataset.theme`
+to switch. Components never name a color, so nothing else changes.
+
+**Tones.** `tone-ok | tone-warn | tone-down | tone-info | tone-muted` set two custom properties (`--tone`, `--tone-bg`); badges,
+pills, banners, dots, gauges and text read them. A few domain words are aliases of those (`tone-restart`, `tone-running`, ...),
+so markup can use a state name directly: `class="badge tone-{state}"`.
+
+**Dynamic values** are custom properties set from markup and read by a rule in a stylesheet. These are all of them:
+
+| Where | Markup | Rule |
+|---|---|---|
+| `OverviewTab.svelte` (4 gauges), `FleetDashboard.svelte` (2 gauges), `RunPanel.svelte` (1) | `style:--pct={percent}` | `.gauge-fill { width: calc(var(--pct, 0) * 1%) }` |
+| `FleetDashboard.svelte` (status-bar segments) | `style:--n={count}` | `.fleet-seg { flex-grow: var(--n) }` |
+
+**Checking.** `node scripts/check-css.mjs` fails on a `<style>` block, on a `style=` attribute or `style:prop` directive that is not a
+`--custom-property`, and on CSS rule text or inline style in `.ts`, `.rs` or `index.html`. It warns (exit 0; `--strict` fails) about
+classes used in markup that no stylesheet defines and selectors that no markup or string uses. The warnings are best effort: a class
+built from a variable (`tone-{x}`) is matched by its prefix only, a class that is merely named in a string counts as used, and
+selectors are read with a regular expression, not a CSS parser.
+
+### Conventions for new UI (the account panel and later work)
+
+1. Put no CSS in `.svelte`, `.ts` or `.rs`. Add rules to `styles/components/<name>.css` or `styles/views/<name>.css` and import the file once in `styles/index.css`.
+2. Reuse before you write: `.btn` (+ `btn-secondary`, `btn-danger`, `btn-sm`), `.dialog` (+ `dialog-md|lg`, title `dialog-title`, buttons `btn-row end`), `.badge`/`.banner`/`.dot`/`.gauge` with a `tone-*`, `.tbl`, `.field`, `.card`, `.eyebrow`, `.muted`, `.small`. A new rule is only for what is truly specific to the component.
+3. Prefix every new class with the component's short name; never style a bare tag outside `base.css`.
+4. Use tokens for color, radius, type size, weight and z-index (`var(--radius-sm)`, `var(--fs-sm)`, `var(--fw-medium)`). Spacing has tokens (`--sp-*`), but a one-off layout value in a view file may stay a literal `rem`.
+5. A value that changes at runtime goes through a custom property (`style:--x={v}`) read by a stylesheet rule; add it to the table above.
+6. Keep focus rings (`base.css` handles `:focus-visible`), keep text contrast in both themes, and respect `prefers-reduced-motion` for any new animation.
+7. Keep a stylesheet under about 300 lines; split by area when it grows. Use neutral names (`alice`, `builder`) in anything you add.
+8. Run `pnpm run check` before finishing; it must print no `FAIL` line and, ideally, no `WARN` line.

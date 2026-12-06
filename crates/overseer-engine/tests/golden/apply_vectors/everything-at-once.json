@@ -1,0 +1,440 @@
+{
+ "error": null,
+ "events": [
+  "capture apt-get --version",
+  "capture dpkg --compare-versions 2.7.14 ge 2.1.10",
+  "capture df -hT / /boot /boot/efi",
+  "capture apt-mark showhold",
+  "capture systemctl is-active docker.service",
+  "capture nvidia-smi -L",
+  "mutate dpkg --force-confdef --force-confold --configure -a",
+  "capture apt-get --simulate --fix-broken install",
+  "capture apt-mark showhold",
+  "capture dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n",
+  "mutate apt-mark hold nvidia-driver-580",
+  "mutate apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --error-on=any update",
+  "capture apt-get --simulate full-upgrade",
+  "mutate apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade",
+  "capture apt-get --simulate autoremove --purge",
+  "mutate apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold autoremove --purge",
+  "capture dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n",
+  "capture apt-get --simulate purge gone",
+  "mutate apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold purge gone",
+  "mutate apt-get clean",
+  "capture snap list",
+  "capture snap refresh --list",
+  "capture snap list --all",
+  "mutate snap refresh firefox",
+  "capture snap list",
+  "capture snap refresh --list",
+  "capture snap list",
+  "capture snap list --all",
+  "capture du -sh /var/lib/snapd",
+  "mutate snap remove firefox --revision=9229",
+  "mutate snap remove core22 --revision=2987",
+  "capture du -sh /var/lib/snapd",
+  "mutate fwupdmgr refresh",
+  "capture fwupdmgr get-updates --json",
+  "mutate fwupdmgr update -y --no-reboot-check",
+  "capture dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*",
+  "capture dkms status",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture systemctl is-active docker.service",
+  "capture nvidia-smi -L",
+  "mutate apt-get check",
+  "capture dpkg --audit",
+  "capture needrestart -b -r l",
+  "capture dkms status",
+  "capture virsh -c qemu:///system list --name",
+  "capture docker ps --format {{.Names}}"
+ ],
+ "exit_code": 4,
+ "files": {
+  "/etc/os-release": "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nNAME=\"Ubuntu\"\n",
+  "/var/run/reboot-required": "",
+  "/var/run/reboot-required.pkgs": "linux-base\n"
+ },
+ "hostname": "testhost",
+ "kernel": "7.0.0-43-generic",
+ "mutate_rc": {},
+ "mutation_env": {
+  "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --error-on=any update": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold autoremove --purge": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold purge gone": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "apt-get check": null,
+  "apt-get clean": null,
+  "apt-mark hold nvidia-driver-580": null,
+  "dpkg --force-confdef --force-confold --configure -a": {
+   "APT_LISTBUGS_FRONTEND": "none",
+   "APT_LISTCHANGES_FRONTEND": "none",
+   "DEBIAN_FRONTEND": "noninteractive",
+   "NEEDRESTART_MODE": "l",
+   "NEEDRESTART_SUSPEND": "1",
+   "UCF_FORCE_CONFFOLD": "1"
+  },
+  "fwupdmgr refresh": null,
+  "fwupdmgr update -y --no-reboot-check": null,
+  "snap refresh firefox": null,
+  "snap remove core22 --revision=2987": null,
+  "snap remove firefox --revision=9229": null
+ },
+ "name": "everything-at-once",
+ "options": {
+  "clean_all_cache": true,
+  "full": true,
+  "skip": []
+ },
+ "policy": "hold nvidia-*\nprotect linux-image-generic\nrequire-service docker.service\nfirmware auto\nrestart-note \"vm-shutdown first\"\n",
+ "replies": {
+  "apt-get --simulate --fix-broken install": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --simulate autoremove --purge": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Remv old [1]\n"
+   }
+  ],
+  "apt-get --simulate full-upgrade": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Inst foo [1.0] (2.0 repo [amd64])\nInst bar [1] (2 repo [amd64])\nConf foo (2.0 repo [amd64])\n"
+   }
+  ],
+  "apt-get --simulate purge gone": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Purg gone [1]\n"
+   }
+  ],
+  "apt-get --simulate upgrade --with-new-pkgs": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "apt-get --version": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "apt 2.7.14 (amd64)\n"
+   }
+  ],
+  "apt-mark showhold": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "df -hT / /boot /boot/efi": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Filesystem Type Size Used Avail Use% Mounted on\n/dev/sda2 ext4 100G 50G 50G 50% /\n/dev/sda1 vfat 1G 1G 1G 1% /boot/efi\n"
+   }
+  ],
+  "dkms status": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "nvidia-srv/580, 7.0.0-43-generic, x86_64: installed\nnvidia-srv/580, 7.0.0-44-generic, x86_64: built\n"
+   }
+  ],
+  "docker ps --format {{.Names}}": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "web\n"
+   }
+  ],
+  "dpkg --audit": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "linux-image-7.0.0-43-generic \tii \nlinux-image-7.0.0-44-generic \tii \n"
+   }
+  ],
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "ii \tnvidia-driver-580\nrc \tgone\n"
+   },
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "ii \tnvidia-driver-580\nrc \tgone\n"
+   }
+  ],
+  "du -sh /var/lib/snapd": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "1.0G\t/var/lib/snapd\n"
+   }
+  ],
+  "fwupdmgr get-updates --json": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "{\"Devices\": [{\"Name\": \"UEFI dbx\", \"Version\": \"371\", \"Releases\": [{\"Version\": \"459\"}]}, {\"Name\": \"Fixed device\", \"Version\": \"1.0\"}]}"
+   }
+  ],
+  "lspci -nn": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "needrestart -b -r l": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "NEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: docker.service\nNEEDRESTART-SVC: dbus.service\n"
+   }
+  ],
+  "nvidia-smi --query-gpu=name --format=csv,noheader": [
+   {
+    "rc": 127,
+    "stderr": "",
+    "stdout": ""
+   }
+  ],
+  "nvidia-smi -L": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "GPU 0: a\nGPU 1: b\n"
+   },
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "GPU 0: a\n"
+   }
+  ],
+  "snap list": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Name Version Rev Tracking Publisher Notes\n"
+   }
+  ],
+  "snap list --all": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Name Version Rev Tracking Publisher Notes\nfirefox 150 9229 latest/stable mozilla** disabled\nfirefox 151 9300 latest/stable mozilla** -\ncore22 20 2987 latest/stable canonical** base,disabled\ncore22 21 3000 latest/stable canonical** base\n"
+   },
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Name Version Rev Tracking Publisher Notes\nfirefox 150 9229 latest/stable mozilla** disabled\nfirefox 151 9300 latest/stable mozilla** -\ncore22 20 2987 latest/stable canonical** base,disabled\ncore22 21 3000 latest/stable canonical** base\n"
+   }
+  ],
+  "snap refresh --list": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "Name Version Rev Size Publisher Notes\nfirefox 152 9400 280MB mozilla** -\n"
+   },
+   {
+    "rc": 0,
+    "stderr": "All snaps up to date.",
+    "stdout": ""
+   }
+  ],
+  "systemctl is-active docker.service": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "active\n"
+   },
+   {
+    "rc": 3,
+    "stderr": "",
+    "stdout": "failed\n"
+   }
+  ],
+  "virsh -c qemu:///system list --name": [
+   {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "win-guest\n"
+   }
+  ]
+ },
+ "root": true,
+ "slept": [
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2
+ ],
+ "summary": {
+  "changes": {
+   "autoremove": 1,
+   "firmware": 1,
+   "holds_added": 1,
+   "rc_purge": 1,
+   "snap_prune": 2,
+   "snap_refresh": 1,
+   "upgrade": 2
+  },
+  "error": null,
+  "exit_code": 4,
+  "firmware_pending": [],
+  "full_upgrade": true,
+  "kernel": {
+   "newest_installed": "7.0.0-44-generic",
+   "reboot_needed": true,
+   "running": "7.0.0-43-generic"
+  },
+  "mode": "apply",
+  "ok": false,
+  "policy_source": "test.policy",
+  "problems": [
+   "DKMS: nvidia-srv is not installed for kernel 7.0.0-44-generic (built); the device it drives will be missing after a reboot",
+   "docker.service was running before the upgrade and is now failed",
+   "GPU count dropped from 2 to 1 after the upgrade"
+  ],
+  "reboot": {
+   "packages": [
+    "linux-base"
+   ],
+   "reasons": [
+    "firmware updates are staged and finish at the next reboot",
+    "a package asked for a reboot (linux-base)",
+    "running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic",
+    "dbus.service cannot be restarted safely while the system runs"
+   ],
+   "required": true
+  },
+  "restart": {
+   "action": "reboot",
+   "blockers": [
+    "DKMS: nvidia-srv is not installed for kernel 7.0.0-44-generic (built); a reboot would leave the device without its driver"
+   ],
+   "guests_stopped_first": [
+    "libvirt:win-guest",
+    "docker:web"
+   ],
+   "headline": "reboot recommended: firmware updates are staged and finish at the next reboot (+3 more)",
+   "kernel": {
+    "newest_installed": "7.0.0-44-generic",
+    "reboot_needed": true,
+    "running": "7.0.0-43-generic"
+   },
+   "next_steps": [
+    "sudo update-clean --restart reboot"
+   ],
+   "notes": [
+    "vm-shutdown first"
+   ],
+   "packages": [
+    "linux-base"
+   ],
+   "reasons": [
+    "firmware updates are staged and finish at the next reboot",
+    "a package asked for a reboot (linux-base)",
+    "running kernel 7.0.0-43-generic, newest installed 7.0.0-44-generic",
+    "dbus.service cannot be restarted safely while the system runs"
+   ],
+   "reboot_safe": false,
+   "services": [
+    "docker.service",
+    "dbus.service"
+   ],
+   "services_known": true,
+   "unsafe_services": [
+    "dbus.service"
+   ]
+  },
+  "restart_services": [
+   "docker.service",
+   "dbus.service"
+  ],
+  "schema_version": 1,
+  "unattended": true
+ },
+ "tools": [
+  "dkms",
+  "docker",
+  "fwupdmgr",
+  "lspci",
+  "needrestart",
+  "nvidia-smi",
+  "snap",
+  "virsh"
+ ]
+}

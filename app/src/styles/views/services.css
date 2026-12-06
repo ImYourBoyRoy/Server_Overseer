@@ -1,0 +1,77 @@
+/* ServicesPanel.svelte: styles (class prefix `svc-`). */
+.svc-search {
+  padding: 0.3rem 0.6rem;
+  font-size: var(--fs-sm);
+  min-width: 12rem;
+}
+.svc-auto {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--loading);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.8rem;
+  margin-bottom: 0.8rem;
+  background: var(--surface-2);
+}
+.svc-auto.svc-on {
+  border-left-color: var(--restart);
+}
+.svc-auto ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: var(--fs-sm);
+}
+.svc-name {
+  font-weight: 400;
+}
+.svc-name:hover code {
+  text-decoration: underline;
+}
+.svc-paused {
+  margin: 0.5rem 0 0;
+  font-size: var(--fs-sm);
+}
+.svc-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+.svc-filters span {
+  color: var(--muted);
+  margin-left: 0.2rem;
+}
+.chip-btn[aria-pressed='true'] span {
+  color: inherit;
+}
+.svc-scroll {
+  max-height: 26rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.svc-state {
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+.svc-ctl {
+  white-space: nowrap;
+}
+.svc-mini {
+  margin-right: 0.25rem;
+}
+.svc-warn {
+  color: var(--restart);
+  font-weight: var(--fw-bold);
+  cursor: help;
+}
+.svc-table {
+  font-size: var(--fs-sm);
+}
+.svc-table th, .svc-table td {
+  padding: 0.28rem 0.55rem;
+}
+.svc-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}

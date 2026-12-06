@@ -11,6 +11,7 @@ mod inventory;
 mod probe;
 mod registry;
 mod rules;
+mod schedule;
 mod signing;
 mod ssh;
 mod unit;
@@ -297,7 +298,7 @@ async fn install_daemon(
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
     let sink = sink_for(app, id.clone());
     sink(note);
-    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink).await;
+    let result = installer::install_on(&host.user, &route, &bundle, &opts, secret, sink).await;
     state.forget(&id).await;
     result
 }
@@ -379,7 +380,7 @@ async fn install_daemon_saved(app: AppHandle, state: tauri::State<'_, Daemons>, 
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
     let sink = sink_for(app, id.clone());
     sink(note);
-    let result = installer::install_on(&host.user, &route, &bundle, opts, secret, sink).await;
+    let result = installer::install_on(&host.user, &route, &bundle, &opts, secret, sink).await;
     state.forget(&id).await;
     result
 }
@@ -390,12 +391,13 @@ async fn uninstall_daemon(
     state: tauri::State<'_, Daemons>,
     id: String,
     purge: bool,
+    remove_account: bool,
     sudo_password: String,
 ) -> Result<(), String> {
     let secret = Arc::new(Secret::new(sudo_password));
     let host = remote_host(&id)?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
-    let result = installer::uninstall_on(&host.user, &route, purge, secret, sink_for(app, id.clone())).await;
+    let result = installer::uninstall_on(&host.user, &route, purge, remove_account, secret, sink_for(app, id.clone())).await;
     state.forget(&id).await;
     result
 }
@@ -463,6 +465,18 @@ async fn unit_cat(id: String, unit: String) -> Result<String, String> {
     unit::cat(&host, &unit).await
 }
 
+/// Preview a draft schedule with this computer's time zone data (system first, bundled copy as the fallback). Used
+/// when the connected daemon is older than the preview operation; the answer says `computed_by: local`. Reads nothing
+/// from any host, saves nothing, runs nothing.
+#[tauri::command]
+fn schedule_preview_local(
+    schedule: overseer_proto::schedule::Schedule,
+    count: u8,
+    from: Option<i64>,
+) -> Result<overseer_proto::schedule::preview::SchedulePreview, String> {
+    schedule::preview_local_here(schedule, count, from)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -499,6 +513,7 @@ pub fn run() {
             connection_find_key,
             web_probe,
             unit_cat,
+            schedule_preview_local,
             rules_all,
             rules_save,
             rules_reset,

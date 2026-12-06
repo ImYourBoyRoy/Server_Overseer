@@ -2,8 +2,8 @@ use clap::{Parser, Subcommand};
 use overseer::{SocketClient, busy, connect, exit_code, jobs, plan, policy, status, verdict};
 use overseer_proto::client::CallError;
 use overseer_proto::{
-    ApplyScope, ControllableUnit, JobId, JobState, OnFailure, Operation, PackageName, Policy, Reply, ServiceAction, Task, TaskKind,
-    UnitName,
+    ApplyScope, ControllableUnit, ErrorCode, JobId, JobState, OnFailure, Operation, PackageName, Policy, Reply, RunOptions, ServiceAction,
+    SkipStage, Task, TaskKind, UnitName,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,6 +40,65 @@ impl From<Act> for ServiceAction {
             Act::Enable => ServiceAction::Enable,
             Act::Disable => ServiceAction::Disable,
         }
+    }
+}
+
+/// How one update run differs from the default (a full upgrade, every stage the policy allows, the whole cache cleared).
+#[derive(clap::Args, Default)]
+struct RunFlags {
+    /// `upgrade --with-new-pkgs` instead of `full-upgrade`: the upgrade never removes an installed package.
+    #[arg(long, alias = "safe")]
+    safe_upgrade: bool,
+    /// Remove only obsolete download-cache files instead of the whole cache.
+    #[arg(long)]
+    autoclean: bool,
+    /// Leave out a stage: autoremove, rc-purge, snap-refresh, snap-prune or firmware (repeatable).
+    #[arg(long, value_name = "STAGE")]
+    skip: Vec<String>,
+    /// Skip snap refreshes and old-revision cleanup.
+    #[arg(long)]
+    no_snap: bool,
+    /// Refresh snaps but keep disabled old revisions (rollback copies).
+    #[arg(long)]
+    no_snap_prune: bool,
+    /// Skip purging residual `rc` package configuration.
+    #[arg(long)]
+    no_rc_purge: bool,
+    /// Skip `apt autoremove`.
+    #[arg(long)]
+    no_autoremove: bool,
+    /// Skip firmware handling.
+    #[arg(long)]
+    no_firmware: bool,
+}
+
+impl RunFlags {
+    fn options(&self) -> Result<RunOptions, Box<dyn std::error::Error>> {
+        let mut skip: Vec<SkipStage> = Vec::new();
+        let mut add = |s: SkipStage| {
+            if !skip.contains(&s) {
+                skip.push(s);
+            }
+        };
+        for name in &self.skip {
+            let s = SkipStage::parse(name).ok_or_else(|| {
+                let known: Vec<_> = SkipStage::ALL.iter().map(|s| s.name()).collect();
+                format!("unknown stage {name:?}; the stages that can be skipped are {}", known.join(", "))
+            })?;
+            add(s);
+        }
+        for (on, stages) in [
+            (self.no_snap, &[SkipStage::SnapRefresh, SkipStage::SnapPrune][..]),
+            (self.no_snap_prune, &[SkipStage::SnapPrune][..]),
+            (self.no_rc_purge, &[SkipStage::RcPurge][..]),
+            (self.no_autoremove, &[SkipStage::Autoremove][..]),
+            (self.no_firmware, &[SkipStage::Firmware][..]),
+        ] {
+            if on {
+                stages.iter().for_each(|s| add(*s));
+            }
+        }
+        Ok(RunOptions { safe_upgrade: self.safe_upgrade, autoclean: self.autoclean, skip })
     }
 }
 
@@ -89,14 +148,24 @@ enum Cmd {
     },
     /// Daemon, engine and queue state.
     Status,
-    /// Read-only simulation of an update run.
-    Plan,
+    /// Schedules: preview when a draft schedule would run. Nothing is saved and nothing runs.
+    Schedule {
+        #[command(subcommand)]
+        cmd: ScheduleCmd,
+    },
+    /// Read-only simulation of an update run. Takes the same run options as `apply`, so the preview matches the run.
+    Plan {
+        #[command(flatten)]
+        run: RunFlags,
+    },
     /// Read-only restart verdict (and the id to confirm a reboot with).
     Verdict,
     /// Run the update. With --packages, only those packages from the current plan.
     Apply {
         #[arg(long, num_args = 1..)]
         packages: Vec<String>,
+        #[command(flatten)]
+        run: RunFlags,
         /// Start it and return the job id instead of following the log.
         #[arg(long)]
         detach: bool,
@@ -137,10 +206,11 @@ enum Cmd {
         #[arg(long)]
         follow: bool,
     },
-    /// Refuse new jobs (a running job continues).
+    /// Refuse new jobs (a running job continues). With --json, prints the daemon's reply (`{"kind":"done"}`).
     Hold,
+    /// Accept new jobs again after `hold`. With --json, prints the daemon's reply.
     Resume,
-    /// Ask the running job to stop (SIGINT, then SIGTERM; never SIGKILL).
+    /// Ask the running job to stop (SIGINT, then SIGTERM; never SIGKILL). With --json, prints the daemon's reply.
     Interrupt,
     /// Start, stop, restart, enable or disable one service or timer (protected units are refused).
     Service {
@@ -157,13 +227,104 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PolicyCmd,
     },
+    /// This device's update settings: how every run behaves (unattended ones too) and which applications are locked at their version.
+    Settings {
+        #[command(subcommand)]
+        cmd: SettingsCmd,
+    },
     /// Add, remove, enable or disable one before-reboot or after-reboot task.
     Task {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
+    /// The account the daemon runs as: show it, or switch to another (an existing one, or a new dedicated one you ask for).
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
+    /// Who may call the daemon, besides root: show, set, add or remove users and groups. Takes effect at once.
+    Access {
+        #[command(subcommand)]
+        cmd: AccessCmd,
+    },
     /// Relay stdin/stdout to the daemon socket; used as `ssh host overseer bridge`.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// The account the daemon runs as, who may call it, and what it replaced.
+    Show,
+    /// Run the daemon as another account. Nothing is created unless you give --create. The daemon restarts a few seconds later;
+    /// if it does not come back under the new account, the change is undone by itself.
+    Switch {
+        /// An account that already exists on this host (it is not modified).
+        #[arg(long, conflicts_with = "create")]
+        run_as: Option<String>,
+        /// Create this dedicated system account and a group of the same name (refused if either exists).
+        #[arg(long)]
+        create: Option<String>,
+        /// Confirm the switch.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AccessCmd {
+    /// Who may call the daemon now. With --json, prints the account document (the same shape `set`, `add` and `remove` print).
+    Show,
+    /// Replace both lists. Use --user/--group once per name; none at all leaves only root (refused if it would lock you out).
+    Set {
+        #[arg(long = "user")]
+        users: Vec<String>,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Allow more users or groups.
+    Add {
+        #[arg(long = "user")]
+        users: Vec<String>,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Stop allowing users or groups.
+    Remove {
+        #[arg(long = "user")]
+        users: Vec<String>,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCmd {
+    /// Show the settings and the locked applications.
+    Show,
+    /// Change settings. Only what you name changes; the rest of the policy file is left alone.
+    Set {
+        /// `full` (full-upgrade) or `safe` (never removes a package).
+        #[arg(long, value_name = "MODE")]
+        upgrade_mode: Option<String>,
+        /// `all` (clean the whole cache) or `obsolete` (autoclean).
+        #[arg(long, value_name = "MODE")]
+        cache_clean: Option<String>,
+        /// Leave this stage out of every run on this device (repeatable).
+        #[arg(long, value_name = "STAGE")]
+        skip: Vec<String>,
+        /// Run this stage again (repeatable).
+        #[arg(long, value_name = "STAGE")]
+        unskip: Vec<String>,
+        /// Lock this application at its installed version (repeatable).
+        #[arg(long, value_name = "PACKAGE")]
+        lock: Vec<String>,
+        /// Release a lock (repeatable).
+        #[arg(long, value_name = "PACKAGE")]
+        unlock: Vec<String>,
+        /// The revision you read. Default: the current one.
+        #[arg(long)]
+        expect_revision: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -178,6 +339,31 @@ enum PolicyCmd {
         /// The revision you read. Default: the current one (use it only if you just read the policy).
         #[arg(long)]
         expect_revision: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// Show the plain-language meaning of a schedule document and its next runs. Read-only.
+    Preview {
+        /// The schedule document (JSON), or `-` for standard input. At most 256 KiB.
+        #[arg(long)]
+        file: String,
+        /// How many runs to show (1 to 20).
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(1..=20))]
+        count: u8,
+        /// Start after this time: RFC 3339 (`2026-12-04T12:00:00Z`, or with an offset) or unix seconds. Default: now.
+        #[arg(long)]
+        from: Option<String>,
+        /// The zone that `tz: "host"` stands for. Only valid for a document whose tz is "host".
+        #[arg(long)]
+        zone: Option<String>,
+        /// Compute on this computer with its own time zone data instead of asking the daemon. Not authoritative for the server.
+        #[arg(long)]
+        local: bool,
+        /// Fix the clock (tests only; needs --local).
+        #[arg(long, hide = true)]
+        now: Option<String>,
     },
 }
 
@@ -247,7 +433,17 @@ fn show(json: bool, reply: &Reply, text: impl FnOnce(&Reply) -> String) {
     if json {
         println!("{}", serde_json::to_string_pretty(reply).unwrap_or_default());
     } else {
-        print!("{}", text(reply));
+        print!("{}", overseer::printable(&text(reply)));
+    }
+}
+
+/// The result of a command that only acknowledges: `--json` prints the daemon's reply on stdout like every other
+/// command; otherwise the sentence goes to stderr, as it always has, so stdout stays empty for scripts.
+fn acknowledged(json: bool, reply: &Reply, sentence: &str) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(reply).unwrap_or_default());
+    } else {
+        eprintln!("{sentence}");
     }
 }
 
@@ -259,7 +455,7 @@ async fn follow(c: &mut SocketClient, id: &JobId, json: bool) -> Result<ExitCode
         };
         if !json {
             for line in &chunk.lines {
-                println!("{line}");
+                println!("{}", overseer::printable(line));
             }
         }
         from = chunk.next;
@@ -342,6 +538,58 @@ async fn run_approvals(
     Ok(ExitCode::SUCCESS)
 }
 
+struct SchedulePreviewArgs {
+    file: String,
+    count: u8,
+    from: Option<String>,
+    zone: Option<String>,
+    local: bool,
+    now: Option<String>,
+}
+
+/// `overseer schedule preview`. With `--local` no daemon is contacted. Exit 0 if the document is valid, 1 if it has an
+/// error finding (the preview is still printed).
+async fn schedule_preview(socket: &std::path::Path, json: bool, a: SchedulePreviewArgs) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use overseer::schedule as sch;
+    use overseer_proto::schedule::preview::ScheduleTarget;
+    let mut schedule = sch::read_schedule(&a.file, &mut std::io::stdin())?;
+    sch::check_zone_flag(&schedule, a.zone.as_deref())?;
+    if a.now.is_some() && !a.local {
+        return Err("--now only applies with --local".into());
+    }
+    let from = a.from.as_deref().map(|t| sch::parse_time_flag("--from", t)).transpose()?;
+    let preview = if a.local {
+        let now = match a.now.as_deref() {
+            Some(t) => sch::parse_time_flag("--now", t)?,
+            None => sch::unix_now(),
+        };
+        sch::preview_local(&sch::local_zones(a.zone.as_deref()), &schedule, a.count, from, now)
+    } else {
+        // The daemon reads its own zone for "host"; --zone asks "as if the server were there", so it is written in.
+        if let Some(z) = &a.zone {
+            schedule.when.tz = z.clone();
+        }
+        let mut c = connect(socket).await.map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
+        let op =
+            Operation::ScheduleDryRun { target: ScheduleTarget::Candidate { schedule: Box::new(schedule.clone()) }, count: a.count, from };
+        match c.call(op).await {
+            Ok(Reply::SchedulePreview { preview }) => *preview,
+            Ok(_) => return Err("unexpected reply".into()),
+            Err(CallError::Remote { code: ErrorCode::Invalid, message }) if message.contains("schedule_dry_run") => {
+                return Err(sch::OLD_DAEMON_HINT.into());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if json {
+        let reply = Reply::SchedulePreview { preview: Box::new(preview.clone()) };
+        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+    } else {
+        print!("{}", overseer::printable(&sch::render(&schedule, &preview)));
+    }
+    Ok(ExitCode::from(if preview.valid { 0 } else { 1 }))
+}
+
 async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let Cmd::Mcp { hosts, approvals } = &cli.cmd {
         use overseer_proto::approvals as ap;
@@ -352,6 +600,9 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     if let Cmd::Approvals { hosts, approvals, cmd } = cli.cmd {
         return run_approvals(hosts, approvals, cmd).await;
+    }
+    if let Cmd::Schedule { cmd: ScheduleCmd::Preview { file, count, from, zone, local, now } } = cli.cmd {
+        return schedule_preview(&cli.socket, cli.json, SchedulePreviewArgs { file, count, from, zone, local, now }).await;
     }
     if matches!(cli.cmd, Cmd::Bridge) {
         let mut stream =
@@ -364,6 +615,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let json = cli.json;
     match cli.cmd {
         Cmd::Bridge | Cmd::Mcp { .. } | Cmd::Approvals { .. } => unreachable!(),
+        Cmd::Schedule { .. } => unreachable!(),
         Cmd::Status => {
             show(
                 json,
@@ -371,19 +623,32 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 |r| if let Reply::Status { status: s } = r { status(s) } else { String::new() },
             )
         }
-        Cmd::Plan => {
-            show(json, &c.call(Operation::Plan {}).await?, |r| if let Reply::Plan { doc, .. } = r { plan(doc) } else { String::new() })
+        Cmd::Plan { run } => {
+            let options = run.options()?;
+            show(
+                json,
+                &c.call(Operation::Plan { options }).await?,
+                |r| if let Reply::Plan { doc, .. } = r { plan(doc) } else { String::new() },
+            )
         }
         Cmd::Verdict => show(json, &c.call(Operation::Verdict {}).await?, |r| {
             if let Reply::Verdict { verdict_id, doc } = r { verdict(verdict_id, doc) } else { String::new() }
         }),
-        Cmd::Apply { packages, detach } => {
+        Cmd::Apply { packages, run, detach } => {
+            let options = run.options()?;
+            if !packages.is_empty() && !options.is_default() {
+                return Err(
+                    "run options (--safe-upgrade, --autoclean, --skip, --no-...) apply to the whole update, not to --packages".into()
+                );
+            }
             let scope = if packages.is_empty() {
                 ApplyScope::All {}
             } else {
                 ApplyScope::Packages { names: packages.into_iter().map(PackageName::new).collect::<Result<_, _>>()? }
             };
-            let Reply::Accepted { job_id } = c.call(Operation::Apply { scope }).await? else { return Err("unexpected reply".into()) };
+            let Reply::Accepted { job_id } = c.call(Operation::Apply { scope, options }).await? else {
+                return Err("unexpected reply".into());
+            };
             return Ok(started(&mut c, job_id, detach, json).await?);
         }
         Cmd::Restart { units, detach } => {
@@ -400,7 +665,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     let Reply::Verdict { verdict_id, doc } = c.call(Operation::Verdict {}).await? else {
                         return Err("unexpected reply".into());
                     };
-                    eprint!("{}", verdict(&verdict_id, &doc));
+                    eprint!("{}", overseer::printable(&verdict(&verdict_id, &doc)));
                     verdict_id
                 }
                 _ => return Err("use --verdict-id ID (from `overseer verdict`), or --current --yes".into()),
@@ -427,11 +692,23 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             if f {
                 return Ok(follow(&mut c, &id, json).await?);
             }
-            let Reply::JobLog { chunk } = c.call(Operation::JobLog { job_id: id, from: 0 }).await? else {
-                return Err("unexpected reply".into());
-            };
-            for l in chunk.lines {
-                println!("{l}");
+            // A reply carries a bounded piece of the log, so read on until nothing more comes.
+            let mut from = 0;
+            loop {
+                let Reply::JobLog { chunk } = c.call(Operation::JobLog { job_id: id.clone(), from }).await? else {
+                    return Err("unexpected reply".into());
+                };
+                if json {
+                    println!("{}", serde_json::to_string(&Reply::JobLog { chunk: chunk.clone() }).unwrap_or_default());
+                } else {
+                    for l in &chunk.lines {
+                        println!("{}", overseer::printable(l));
+                    }
+                }
+                if chunk.lines.is_empty() {
+                    break;
+                }
+                from = chunk.next;
             }
         }
         Cmd::Service { action, unit, detach } => {
@@ -442,6 +719,56 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Busy => show(json, &c.call(Operation::Busy {}).await?, |r| {
             if let Reply::Busy { items, blocking, .. } = r { busy(items, *blocking) } else { String::new() }
         }),
+        Cmd::Settings { cmd: SettingsCmd::Show } => show(json, &c.call(Operation::GetUpdateSettings {}).await?, |r| {
+            if let Reply::UpdateSettings { info } = r { overseer::settings(info) } else { String::new() }
+        }),
+        Cmd::Settings { cmd: SettingsCmd::Set { upgrade_mode, cache_clean, skip, unskip, lock, unlock, expect_revision } } => {
+            let Reply::UpdateSettings { info } = c.call(Operation::GetUpdateSettings {}).await? else {
+                return Err("unexpected reply".into());
+            };
+            let mut s = info.managed.clone();
+            if let Some(m) = upgrade_mode {
+                s.upgrade_mode = overseer_proto::UpgradeMode::parse(&m).ok_or("--upgrade-mode must be full or safe")?;
+            }
+            if let Some(m) = cache_clean {
+                s.cache_clean = overseer_proto::CacheClean::parse(&m).ok_or("--cache-clean must be all or obsolete")?;
+            }
+            let stage = |n: &str| {
+                SkipStage::parse(n).ok_or_else(|| {
+                    format!(
+                        "unknown stage {n:?}; the stages that can be skipped are {}",
+                        SkipStage::ALL.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")
+                    )
+                })
+            };
+            for n in &skip {
+                let st = stage(n)?;
+                if !s.skip.contains(&st) {
+                    s.skip.push(st);
+                }
+            }
+            for n in &unskip {
+                let st = stage(n)?;
+                s.skip.retain(|x| *x != st);
+            }
+            for n in lock {
+                let package = PackageName::new(n)?;
+                if !s.locks.iter().any(|l| l.package == package) {
+                    s.locks.push(overseer_proto::PackageLock { package, version: None, since: None });
+                }
+            }
+            for n in unlock {
+                let package = PackageName::new(n)?;
+                s.locks.retain(|l| l.package != package);
+            }
+            let op = Operation::SetUpdateSettings { expect_revision: expect_revision.unwrap_or(info.revision), settings: s };
+            op.check_limits()?;
+            show(
+                json,
+                &c.call(op).await?,
+                |r| if let Reply::UpdateSettings { info } = r { overseer::settings(info) } else { String::new() },
+            );
+        }
         Cmd::Policy { cmd: PolicyCmd::Show } => show(json, &c.call(Operation::GetPolicy {}).await?, |r| {
             if let Reply::Policy { revision, policy: p, hooks, problems } = r {
                 policy(*revision, p, hooks, problems)
@@ -523,17 +850,75 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             });
         }
+        Cmd::Account { cmd } => match cmd {
+            AccountCmd::Show => {
+                let Reply::Status { status } = c.call(Operation::Status {}).await? else { return Err("unexpected reply".into()) };
+                let Some(a) = status.account else { return Err("this daemon does not report its account".into()) };
+                show(json, &Reply::Account { account: a }, |r| {
+                    if let Reply::Account { account: a } = r { overseer::account(a) } else { String::new() }
+                });
+            }
+            AccountCmd::Switch { run_as, create, yes } => {
+                let account = match (run_as, create) {
+                    (Some(user), None) => overseer_proto::AccountSpec::Existing { user },
+                    (None, Some(name)) => overseer_proto::AccountSpec::Create { name },
+                    _ => return Err("give exactly one of --run-as USER or --create NAME".into()),
+                };
+                if !yes {
+                    return Err(format!(
+                        "this restarts the daemon as '{}'{}; add --yes to confirm",
+                        account.name(),
+                        if matches!(account, overseer_proto::AccountSpec::Create { .. }) {
+                            " and creates that account and a group of the same name"
+                        } else {
+                            ""
+                        }
+                    )
+                    .into());
+                }
+                let r = c.call(Operation::SetAccount { account }).await?;
+                show(json, &r, |r| match r {
+                    Reply::Switching { user, restart_in_secs } => format!(
+                        "switching: the daemon restarts as {user} in {restart_in_secs} s. Reconnect then; if it does not come back, the change is undone and `overseer account show` says so.\n"
+                    ),
+                    _ => String::new(),
+                });
+            }
+        },
+        Cmd::Access { cmd } => {
+            let Reply::Status { status } = c.call(Operation::Status {}).await? else { return Err("unexpected reply".into()) };
+            let Some(a) = &status.account else { return Err("this daemon does not report who may call it".into()) };
+            let (cur_u, cur_g) = (a.allowed_users.clone(), a.allowed_groups.clone());
+            let (users, groups) = match cmd {
+                AccessCmd::Show => {
+                    if json {
+                        // The same document `access set|add|remove --json` and `account show --json` print.
+                        let account = status.account.ok_or("this daemon does not report who may call it")?;
+                        println!("{}", serde_json::to_string_pretty(&Reply::Account { account }).unwrap_or_default());
+                    } else {
+                        let who: Vec<String> = cur_u.iter().cloned().chain(cur_g.iter().map(|g| format!("group {g}"))).collect();
+                        println!("may call it: root{}", if who.is_empty() { String::new() } else { format!(", {}", who.join(", ")) });
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                AccessCmd::Set { users, groups } => (users, groups),
+                AccessCmd::Add { users, groups } => overseer::adjusted_access((&cur_u, &cur_g), (&users, &groups), (&[], &[])),
+                AccessCmd::Remove { users, groups } => overseer::adjusted_access((&cur_u, &cur_g), (&[], &[]), (&users, &groups)),
+            };
+            let r = c.call(Operation::SetAccess { users, groups }).await?;
+            show(json, &r, |r| if let Reply::Account { account: a } = r { overseer::account(a) } else { String::new() });
+        }
         Cmd::Hold => {
-            c.call(Operation::Hold {}).await?;
-            eprintln!("queue held");
+            let r = c.call(Operation::Hold {}).await?;
+            acknowledged(json, &r, "queue held");
         }
         Cmd::Resume => {
-            c.call(Operation::Resume {}).await?;
-            eprintln!("queue resumed");
+            let r = c.call(Operation::Resume {}).await?;
+            acknowledged(json, &r, "queue resumed");
         }
         Cmd::Interrupt => {
-            c.call(Operation::Interrupt {}).await?;
-            eprintln!("interrupt requested");
+            let r = c.call(Operation::Interrupt {}).await?;
+            acknowledged(json, &r, "interrupt requested");
         }
     }
     Ok(ExitCode::SUCCESS)

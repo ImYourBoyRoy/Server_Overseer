@@ -121,7 +121,7 @@ pub struct Prefs {
     /// Servers left out of bulk actions (still listed and monitored).
     #[serde(default)]
     pub excluded: Vec<String>,
-    /// By run kind (`daemon`, `updates`, `reboot`, `shutdown`).
+    /// By run kind (`daemon`, `updates`, `reboot`, `shutdown`, `settings`).
     #[serde(default)]
     pub limits: BTreeMap<String, Limits>,
 }
@@ -138,7 +138,7 @@ pub fn prefs_load() -> Result<Prefs, String> {
             p.excluded.sort();
             p.excluded.dedup();
             p.limits.retain(|k, l| {
-                matches!(k.as_str(), "daemon" | "updates" | "reboot" | "shutdown")
+                matches!(k.as_str(), "daemon" | "updates" | "reboot" | "shutdown" | "settings")
                     && (1..=8).contains(&l.max_parallel)
                     && l.stop_after <= 50
                     && l.canary <= 3
@@ -170,7 +170,7 @@ pub fn set_excluded(id: &str, excluded: bool) -> Result<Prefs, String> {
 }
 
 pub fn set_limits(kind: &str, limits: Limits) -> Result<Prefs, String> {
-    if !matches!(kind, "daemon" | "updates" | "reboot" | "shutdown") {
+    if !matches!(kind, "daemon" | "updates" | "reboot" | "shutdown" | "settings") {
         return Err("unknown kind of run".into());
     }
     if !(1..=8).contains(&limits.max_parallel) || limits.stop_after > 50 || limits.canary > 3 {
@@ -288,12 +288,28 @@ mod tests {
             assert!(set_limits("updates", Limits { max_parallel: 9, stop_after: 1, canary: 0 }).is_err());
             assert!(set_limits("updates", Limits { max_parallel: 2, stop_after: 1, canary: 4 }).is_err());
             assert!(set_limits("rm", Limits { max_parallel: 1, stop_after: 1, canary: 0 }).is_err());
+            // Copying update settings is a kind of run of its own, with its own saved limits.
+            set_limits("settings", Limits { max_parallel: 4, stop_after: 2, canary: 1 }).unwrap();
+            assert_eq!(prefs_load().unwrap().limits["settings"], Limits { max_parallel: 4, stop_after: 2, canary: 1 });
             assert_eq!(std::fs::metadata(dir.join("bulk.json")).unwrap().permissions().mode() & 0o777, 0o600);
             std::fs::write(dir.join("bulk.json"), r#"{"excluded":["a","a"],"limits":{"reboot":{"max_parallel":99,"stop_after":1},"updates":{"max_parallel":2,"stop_after":0}}}"#).unwrap();
             let p = prefs_load().unwrap();
             assert_eq!(p.excluded, ["a"]);
             assert!(!p.limits.contains_key("reboot"), "a hand-edited out-of-range limit is ignored");
             assert!(p.limits.contains_key("updates"));
+        });
+    }
+
+    #[test]
+    fn a_settings_run_with_an_undo_record_per_step_is_kept_whole() {
+        with_config(|_| {
+            let step = |h: &str| json!({ "host": h, "name": h, "state": "ok", "text": "Written and verified.", "undo": { "before": { "upgrade_mode": "full", "cache_clean": "all", "skip": [], "locks": [] }, "result": { "upgrade_mode": "safe", "cache_clean": "all", "skip": [], "locks": [{ "package": "libfoo" }] }, "revision_before": "aa", "revision_after": "bb" } });
+            let run = json!({ "id": "s1", "kind": "settings", "started": 5, "state": "done", "source": "builder", "steps": [step("alice"), step("spare")] });
+            history_save(run.clone()).unwrap();
+            let got = history_load().unwrap();
+            assert_eq!(got[0]["steps"][1]["undo"]["revision_after"], "bb");
+            assert_eq!(got[0]["steps"][0]["undo"]["result"]["locks"][0]["package"], "libfoo");
+            assert_eq!(got[0]["source"], "builder");
         });
     }
 

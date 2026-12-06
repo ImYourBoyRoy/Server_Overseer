@@ -1,4 +1,4 @@
-//! Drives the real executor over its real unix socket against a fake engine, fake apt-get and fake
+//! Drives the real executor over its real unix socket against fake apt-get and fake
 //! systemctl. Nothing here touches the machine.
 
 use overseer_exec::{Config, Executor, bind, serve, store::JobStore};
@@ -10,14 +10,17 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
-const ENGINE: &str = include_str!("fixtures/fake-engine.sh");
 const APT: &str = include_str!("fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("fixtures/fake-dpkg.sh");
+const APT_MARK: &str = include_str!("fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("fixtures/fake-ps.sh");
 const WHO: &str = include_str!("fixtures/fake-who.sh");
 const VIRSH: &str = include_str!("fixtures/fake-virsh.sh");
 const DOCKER: &str = include_str!("fixtures/fake-docker.sh");
+const ACCOUNT_TOOL: &str = include_str!("fixtures/fake-account-tool.sh");
+const OVERSEERD_TEMPLATE: &str = include_str!("../../../deploy/overseerd.service.in");
+const EXEC_TEMPLATE: &str = include_str!("../../../deploy/overseer-exec.service.in");
 
 struct Rig {
     dir: tempfile::TempDir,
@@ -42,8 +45,11 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 async fn rig_with(conf: &str, grace: Duration, uids: Option<Vec<u32>>) -> Rig {
+    rig_full(conf, grace, uids, overseer_exec::SettingsLimits::production()).await
+}
+
+async fn rig_full(conf: &str, grace: Duration, uids: Option<Vec<u32>>, settings_limits: overseer_exec::SettingsLimits) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let engine = script(dir.path(), "fake-engine.sh", ENGINE);
     let apt_get = script(dir.path(), "fake-apt.sh", APT);
     let systemctl = script(dir.path(), "fake-systemctl.sh", SYSTEMCTL);
     let dpkg = script(dir.path(), "fake-dpkg.sh", DPKG);
@@ -51,10 +57,11 @@ async fn rig_with(conf: &str, grace: Duration, uids: Option<Vec<u32>>) -> Rig {
     let cfg = Config {
         socket: dir.path().join("run").join("exec.sock"),
         state_dir: dir.path().join("state"),
-        engine,
         apt_get,
         systemctl,
         dpkg,
+        apt_mark: script(dir.path(), "fake-apt-mark.sh", APT_MARK),
+        policy_file: dir.path().join("policy.conf"),
         ps: script(dir.path(), "fake-ps.sh", PS),
         who: script(dir.path(), "fake-who.sh", WHO),
         virsh: script(dir.path(), "fake-virsh.sh", VIRSH),
@@ -70,12 +77,38 @@ async fn rig_with(conf: &str, grace: Duration, uids: Option<Vec<u32>>) -> Rig {
         unit_dir: dir.path().join("units"),
         allowed_uids: uids.unwrap_or_else(|| vec![nix::unistd::getuid().as_raw()]),
         socket_gid: None,
+        account_record: dir.path().join("install.json"),
+        account: {
+            let templates = dir.path().join("templates");
+            std::fs::create_dir_all(&templates).unwrap();
+            std::fs::create_dir_all(dir.path().join("units")).unwrap();
+            std::fs::write(templates.join("overseerd.service.in"), OVERSEERD_TEMPLATE).unwrap();
+            std::fs::write(templates.join("overseer-exec.service.in"), EXEC_TEMPLATE).unwrap();
+            overseer_exec::AccountConfig {
+                useradd: script(dir.path(), "fake-useradd.sh", ACCOUNT_TOOL),
+                groupadd: script(dir.path(), "fake-groupadd.sh", ACCOUNT_TOOL),
+                groupdel: script(dir.path(), "fake-groupdel.sh", ACCOUNT_TOOL),
+                systemd_run: script(dir.path(), "fake-systemd-run.sh", ACCOUNT_TOOL),
+                template_dir: templates,
+                daemon_socket: dir.path().join("overseerd.sock"),
+                restart_delay: Duration::from_secs(1),
+                verify_within: Duration::from_millis(1500),
+                verify_poll: Duration::from_millis(50),
+            }
+        },
         grace,
         probe_timeout: Duration::from_secs(20),
+        zoneinfo_dir: dir.path().join("no-zoneinfo"),
+        host_zone: Some("America/Chicago".into()),
+        settings_limits,
     };
     let listener = bind(&cfg).unwrap();
     let socket = cfg.socket.clone();
-    let exec = Executor::new(cfg).unwrap();
+    // The plan and the verdict come from the Rust engine, reading a fixture host whose state is this rig's fake.conf.
+    let host = overseer_engine::testing::FixtureHost::new(dir.path().join("fake.conf"));
+    let engine = overseer_engine::Engine::with_executor(std::sync::Arc::new(host), overseer_engine::policy::SYSTEM_POLICY)
+        .with_run_paths(dir.path().join("run.lock"), Some(dir.path().join("run-logs")));
+    let exec = Executor::with_engine(cfg, engine).unwrap();
     tokio::spawn(serve(exec.clone(), listener));
     Rig { dir, socket, exec }
 }
@@ -104,9 +137,12 @@ impl Client {
         }
     }
     async fn call(&mut self, op: Operation) -> Frame {
+        self.call_as("tester", op).await
+    }
+    async fn call_as(&mut self, who: &str, op: Operation) -> Frame {
         let id = self.next;
         self.next += 1;
-        let line = serde_json::to_string(&ExecRequest { v: 1, id, on_behalf_of: "tester".into(), request: op }).unwrap();
+        let line = serde_json::to_string(&ExecRequest { v: 1, id, on_behalf_of: who.into(), request: op }).unwrap();
         self.raw(&line).await.expect("a reply")
     }
     async fn ok(&mut self, op: Operation) -> Reply {
@@ -153,11 +189,10 @@ fn pkg(n: &str) -> PackageName {
 }
 
 #[tokio::test]
-async fn status_reports_the_engine_and_an_idle_queue() {
+async fn status_reports_the_daemon_and_an_idle_queue() {
     let r = rig("").await;
     let mut c = Client::connect(&r.socket).await;
     let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
-    assert_eq!(status.engine.as_deref(), Some("update-clean 3.0.0a1-fake"));
     assert!(!status.held && status.running.is_none());
     assert_eq!(status.protocol, PROTOCOL_VERSION);
 }
@@ -166,7 +201,7 @@ async fn status_reports_the_engine_and_an_idle_queue() {
 async fn plan_and_verdict_pass_the_engines_documents_through() {
     let r = rig("ACTION=reboot\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let Reply::Plan { doc, exit } = c.ok(Operation::Plan {}).await else { panic!() };
+    let Reply::Plan { doc, exit } = c.ok(Operation::Plan { options: Default::default() }).await else { panic!() };
     assert_eq!(exit, 10);
     assert_eq!(doc["apt"]["upgrade"][0]["package"], "libtiff6");
     let Reply::Verdict { verdict_id: id, doc } = c.ok(Operation::Verdict {}).await else { panic!() };
@@ -175,43 +210,156 @@ async fn plan_and_verdict_pass_the_engines_documents_through() {
 }
 
 #[tokio::test]
+async fn plan_and_verdict_come_from_the_built_in_engine() {
+    // The engine is built in: no update tool is needed on the host.
+    let r = rig("ACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Plan { doc, exit } = c.ok(Operation::Plan { options: Default::default() }).await else { panic!() };
+    assert_eq!(exit, 10);
+    assert_eq!(doc["tool"], "overseer-engine");
+    assert_eq!(doc["apt"]["upgrade"][1]["package"], "python3-jwt");
+    let Reply::Verdict { doc, .. } = c.ok(Operation::Verdict {}).await else { panic!() };
+    assert_eq!(doc["restart"]["action"], "reboot");
+    assert!(r.calls().is_empty(), "no external tool was started: {}", r.calls());
+}
+
+#[tokio::test]
+async fn the_verdict_id_follows_the_decision_not_the_clock() {
+    let r = rig("ACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Verdict { verdict_id: a, doc: first } = c.ok(Operation::Verdict {}).await else { panic!() };
+    tokio::time::sleep(Duration::from_millis(1100)).await; // the document's own timestamp moves on, the id must not
+    let Reply::Verdict { verdict_id: b, doc: second } = c.ok(Operation::Verdict {}).await else { panic!() };
+    assert_ne!(first["generated"], second["generated"]);
+    assert_eq!(a, b);
+    r.conf("ACTION=reboot\nBLOCKERS=1\n");
+    let Reply::Verdict { verdict_id: blocked, .. } = c.ok(Operation::Verdict {}).await else { panic!() };
+    assert_ne!(a, blocked, "a new blocker is a new verdict");
+}
+
+#[tokio::test]
+async fn a_policy_file_with_a_typo_stops_the_plan_and_the_verdict_and_the_apply_with_a_plain_reason() {
+    let r = rig("BAD_POLICY=1\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    for op in [Operation::Plan { options: Default::default() }, Operation::Verdict {}] {
+        let (code, msg) = c.err(op).await;
+        assert_eq!(code, ErrorCode::Unavailable);
+        assert!(msg.contains("policy.conf:2") && msg.contains("frobnicate"), "{msg}");
+    }
+    let (code, msg) =
+        c.err(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] }, options: Default::default() }).await;
+    assert_eq!(code, ErrorCode::Unavailable, "{msg}");
+    let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+    assert!(jobs.is_empty(), "nothing started");
+}
+
+#[tokio::test]
+async fn the_status_names_the_account_the_daemon_runs_as_and_how_it_came_to_exist() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
+    let me = status.account.expect("the status names the account");
+    assert_eq!(me.uid, nix::unistd::getuid().as_raw());
+    assert_eq!(me.origin, overseer_proto::AccountOrigin::Unknown, "no install record: origin is not guessed");
+    assert_eq!(me.groups.first(), Some(&me.group));
+    std::fs::write(
+        r.dir.path().join("install.json"),
+        r#"{"schema":1,"account":{"user":"x","mode":"existing"},"access":{"users":["alice"],"groups":["ops"]}}"#,
+    )
+    .unwrap();
+    let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
+    let a = status.account.unwrap();
+    assert_eq!(
+        (a.origin, a.allowed_users, a.allowed_groups),
+        (overseer_proto::AccountOrigin::Existing, vec!["alice".to_string()], vec!["ops".to_string()])
+    );
+}
+
+#[tokio::test]
 async fn apply_all_runs_logs_and_finishes() {
     let r = rig("STEPS=3\nDELAY=0.02\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     let rec = c.finished(&id).await;
     assert_eq!(rec.state, JobState::Ok);
     assert_eq!(rec.exit, Some(0));
     assert_eq!(rec.requested_by, "tester");
     let first = c.log(&id, 0).await;
     assert!(first.done);
-    assert!(first.lines.iter().any(|l| l == "stage 1") && first.lines.iter().any(|l| l == "[exit 0]"), "{:?}", first.lines);
-    assert!(first.lines[0].starts_with("$ update-clean --yes"));
+    assert!(first.lines.iter().any(|l| l.trim() == "stage 1") && first.lines.iter().any(|l| l == "[exit 0]"), "{:?}", first.lines);
+    // The engine's own log shape: step headings, the command, its output, and the closing restart verdict.
+    assert!(first.lines.iter().any(|l| l.contains("1/13")), "{:?}", first.lines);
+    assert!(first.lines.iter().any(|l| l.trim_start().starts_with("$ apt-get")), "{:?}", first.lines);
+    assert!(first.lines.iter().any(|l| l.starts_with("update-clean-restart: action=")), "{:?}", first.lines);
     // incremental reads continue where the last one stopped
     let tail = c.log(&id, first.next - 2).await;
     assert_eq!(tail.lines.len(), 2);
     assert!(c.log(&id, first.next).await.lines.is_empty());
-    assert!(r.calls().contains("apply all"));
+    // It ran in the engine, through its host: the fixture records every mutating command it was handed, and the
+    // run never asked for a reboot or a service restart.
+    let calls = r.calls();
+    assert!(calls.contains("exec dpkg --force-confdef --force-confold --configure -a"), "{calls}");
+    assert!(calls.contains("full-upgrade"), "{calls}");
+    assert!(!calls.contains("reboot") && !calls.contains("systemctl restart"), "{calls}");
 }
 
 #[tokio::test]
-async fn an_engine_exit_of_12_after_apply_still_counts_as_success_but_other_codes_fail() {
-    let r = rig("STEPS=1\nDELAY=0.01\nAPPLY_EXIT=12\n").await;
+async fn a_failing_upgrade_command_fails_the_job_with_the_engines_exit_code_and_a_plain_note() {
+    let r = rig("STEPS=1\nDELAY=0.01\nAPPLY_EXIT=100\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
-    assert_eq!(c.finished(&id).await.state, JobState::Ok);
-    r.conf("STEPS=1\nDELAY=0.01\nAPPLY_EXIT=3\n");
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     let rec = c.finished(&id).await;
-    assert_eq!((rec.state, rec.exit), (JobState::Failed, Some(3)));
+    assert_eq!((rec.state, rec.exit), (JobState::Failed, Some(1)), "{rec:?}");
+    let note = rec.note.clone().unwrap_or_default();
+    assert!(note.contains("command failed") || note.contains("full-upgrade"), "{note}");
+    let log = c.log(&id, 0).await;
+    assert!(log.lines.iter().any(|l| l == "[exit 1]"), "{:?}", log.lines);
+}
+
+#[tokio::test]
+async fn an_update_that_finishes_with_problems_is_a_failed_job_that_lists_them() {
+    // A plan that breaks a policy limit and a DKMS module that is not built: the run completes its steps but
+    // reports problems (engine exit 4), which the job shows as a failure rather than as success.
+    let r = rig("STEPS=1\nDELAY=0.01\nBLOCKERS=1\nACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    let rec = c.finished(&id).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    assert_eq!(rec.exit, Some(4), "{rec:?}");
+    assert!(rec.note.unwrap_or_default().to_lowercase().contains("dkms"));
+}
+
+#[tokio::test]
+async fn an_update_runs_twice_in_a_row_inside_the_executor() {
+    let r = rig("STEPS=1\nDELAY=0.01\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    assert_eq!(c.finished(&id).await.state, JobState::Ok);
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    assert_eq!(c.finished(&id).await.state, JobState::Ok);
+}
+
+#[tokio::test]
+async fn the_engines_run_leaves_a_private_log_and_last_run_summary() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = rig("STEPS=1\nDELAY=0.01\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    assert_eq!(c.finished(&id).await.state, JobState::Ok);
+    let dir = r.dir.path().join("run-logs");
+    let summary = std::fs::read_to_string(dir.join("last-run.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(v["exit_code"], 0, "{summary}");
+    assert_eq!(std::fs::metadata(dir.join("last-run.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
 }
 
 #[tokio::test]
 async fn only_one_job_runs_at_a_time() {
     let r = rig("STEPS=100\nDELAY=0.2\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
-    let (code, _) = c.err(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    let (code, _) = c.err(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     assert_eq!(code, ErrorCode::Busy);
     let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
     assert_eq!(status.running.map(|j| j.id), Some(id.clone()));
@@ -224,12 +372,12 @@ async fn hold_refuses_new_jobs_until_resumed() {
     let r = rig("STEPS=1\nDELAY=0.01\n").await;
     let mut c = Client::connect(&r.socket).await;
     c.ok(Operation::Hold {}).await;
-    let (code, _) = c.err(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let (code, _) = c.err(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     assert_eq!(code, ErrorCode::Held);
     let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
     assert!(status.held);
     c.ok(Operation::Resume {}).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     assert_eq!(c.finished(&id).await.state, JobState::Ok);
 }
 
@@ -237,7 +385,7 @@ async fn hold_refuses_new_jobs_until_resumed() {
 async fn interrupt_sends_sigint_and_the_job_ends_interrupted() {
     let r = rig("STEPS=200\nDELAY=0.2\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     c.ok(Operation::Interrupt {}).await;
     let rec = c.finished(&id).await;
@@ -246,7 +394,7 @@ async fn interrupt_sends_sigint_and_the_job_ends_interrupted() {
     let log = c.log(&id, 0).await.lines.join("\n");
     assert!(log.contains("got SIGINT") && log.contains("interrupt requested"), "{log}");
     // the slot is free again
-    let id2 = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let id2 = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     c.ok(Operation::Interrupt {}).await;
     c.finished(&id2).await;
 }
@@ -262,7 +410,7 @@ async fn interrupt_with_nothing_running_is_refused() {
 async fn individual_package_updates_run_apt_for_exactly_the_chosen_packages() {
     let r = rig("").await;
     let mut c = Client::connect(&r.socket).await;
-    let id = c.job(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] } }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] }, options: Default::default() }).await;
     assert_eq!(c.finished(&id).await.state, JobState::Ok);
     let calls = r.calls();
     assert!(calls.contains("install --only-upgrade --no-install-recommends libtiff6"), "{calls}");
@@ -273,14 +421,19 @@ async fn individual_package_updates_run_apt_for_exactly_the_chosen_packages() {
 async fn a_package_that_is_not_in_the_plan_is_refused_and_leaves_no_job_behind() {
     let r = rig("").await;
     let mut c = Client::connect(&r.socket).await;
-    let (code, msg) = c.err(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6"), pkg("openssh-server")] } }).await;
+    let (code, msg) = c
+        .err(Operation::Apply {
+            scope: ApplyScope::Packages { names: vec![pkg("libtiff6"), pkg("openssh-server")] },
+            options: Default::default(),
+        })
+        .await;
     assert_eq!(code, ErrorCode::Refused);
     assert!(msg.contains("openssh-server") && !msg.contains("libtiff6,"), "{msg}");
     let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
     assert!(jobs.is_empty(), "a refused request must not leave a job record");
     assert!(!r.calls().contains("apt "), "apt must not run on a refusal");
     // and the slot is free
-    let id = c.job(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] } }).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] }, options: Default::default() }).await;
     c.finished(&id).await;
 }
 
@@ -288,7 +441,8 @@ async fn a_package_that_is_not_in_the_plan_is_refused_and_leaves_no_job_behind()
 async fn a_plan_with_policy_violations_blocks_individual_updates() {
     let r = rig("VIOLATIONS=1\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let (code, msg) = c.err(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] } }).await;
+    let (code, msg) =
+        c.err(Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] }, options: Default::default() }).await;
     assert_eq!(code, ErrorCode::Refused);
     assert!(msg.contains("violation"), "{msg}");
 }
@@ -297,13 +451,30 @@ async fn a_plan_with_policy_violations_blocks_individual_updates() {
 async fn a_simulation_that_removes_or_reaches_outside_the_plan_is_refused() {
     let r = rig("SIM_REMOVE=1\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let op = || Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] } };
+    let op = || Operation::Apply { scope: ApplyScope::Packages { names: vec![pkg("libtiff6")] }, options: Default::default() };
     let (code, msg) = c.err(op()).await;
     assert!((code, msg.contains("remove")) == (ErrorCode::Refused, true), "{msg}");
     r.conf("SIM_EXTRA=1\n");
     let (code, msg) = c.err(op()).await;
     assert!((code, msg.contains("extradep")) == (ErrorCode::Refused, true), "{msg}");
     assert!(!r.calls().contains("apt "));
+}
+
+#[tokio::test]
+async fn a_thermal_alarm_refuses_a_reboot_with_the_temperatures_and_a_stale_or_calm_controller_does_not() {
+    let r = rig("ACTION=reboot\nTHERMAL=critical\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Verdict { verdict_id: hot, doc } = c.ok(Operation::Verdict {}).await else { panic!() };
+    assert_eq!(doc["restart"]["reboot_safe"], false);
+    let (code, msg) = c.err(Operation::Reboot { verdict_id: hot }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    assert!(msg.contains("Thermal alarm") && msg.contains("CPU 91 C"), "{msg}");
+    for conf in ["ACTION=reboot\nTHERMAL=critical-stale\n", "ACTION=reboot\nTHERMAL=controlled\n", "ACTION=reboot\nTHERMAL=safe\n"] {
+        r.conf(conf);
+        let Reply::Verdict { doc, .. } = c.ok(Operation::Verdict {}).await else { panic!() };
+        assert_eq!(doc["restart"]["reboot_safe"], true, "{conf}");
+    }
+    assert!(!r.calls().contains("reboot"), "a refusal must not start anything: {}", r.calls());
 }
 
 #[tokio::test]
@@ -321,12 +492,12 @@ async fn reboot_needs_the_current_verdict_id_a_reboot_verdict_and_no_blockers() 
     r.conf("ACTION=none\n");
     let Reply::Verdict { verdict_id: none_id, .. } = c.ok(Operation::Verdict {}).await else { panic!() };
     assert_eq!(c.err(Operation::Reboot { verdict_id: none_id }).await.0, ErrorCode::Refused);
-    assert!(!r.calls().contains("--restart reboot"), "nothing may reboot on a refusal");
+    assert!(!r.calls().contains("systemctl reboot"), "nothing may reboot on a refusal");
     // the matching, safe verdict goes through
     r.conf("ACTION=reboot\n");
     let job = c.job(Operation::Reboot { verdict_id: id }).await;
     assert_eq!(c.finished(&job).await.state, JobState::Ok);
-    assert!(r.calls().contains("engine --restart reboot --yes"));
+    assert!(r.calls().contains("systemctl reboot"), "{}", r.calls());
 }
 
 #[tokio::test]
@@ -342,10 +513,10 @@ async fn service_restarts_only_touch_services_the_verdict_says_are_safe() {
     let id = c.job(Operation::RestartServices { units: vec![unit("smbd.service")] }).await;
     assert_eq!(c.finished(&id).await.state, JobState::Ok);
     assert!(r.calls().contains("systemctl try-restart -- smbd.service"), "{}", r.calls());
-    // empty list = the engine restarts everything restartable
+    // empty list = everything restartable, natively
     let id = c.job(Operation::RestartServices { units: vec![] }).await;
-    c.finished(&id).await;
-    assert!(r.calls().contains("engine --restart services --yes"));
+    assert_eq!(c.finished(&id).await.state, JobState::Ok);
+    assert_eq!(r.calls().matches("systemctl try-restart -- smbd.service").count(), 2, "{}", r.calls());
 }
 
 #[tokio::test]
@@ -409,7 +580,7 @@ async fn warned_units_are_allowed_because_the_app_asks_the_person_first() {
 async fn service_control_respects_hold_and_the_single_job_rule() {
     let r = rig("STEPS=100\nDELAY=0.2\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let running = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let running = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     let op = || Operation::ServiceControl { unit: ControllableUnit::new("cups.service").unwrap(), action: ServiceAction::Stop };
     assert_eq!(c.err(op()).await.0, ErrorCode::Busy);
     c.ok(Operation::Interrupt {}).await;
@@ -632,14 +803,14 @@ async fn protected_units_cannot_be_overridden_and_nothing_is_touched() {
         assert_eq!(c.err(Operation::RemoveOverride { unit: unit(name) }).await.0, ErrorCode::Refused);
     }
     assert!(r.calls().is_empty(), "{}", r.calls());
-    assert!(!r.dir.path().join("units").exists());
+    assert!(std::fs::read_dir(r.dir.path().join("units")).unwrap().next().is_none(), "no unit file was written");
 }
 
 #[tokio::test]
 async fn an_override_waits_for_a_running_job_and_a_symlinked_directory_is_refused() {
     let r = rig("STEPS=100\nDELAY=0.2\n").await;
     let mut c = Client::connect(&r.socket).await;
-    let running = c.job(Operation::Apply { scope: ApplyScope::All {} }).await;
+    let running = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
     assert_eq!(
         c.err(Operation::SetOverride { unit: unit("cups.service"), settings: vec![setting(SettingSection::Service, "Nice", "5")] }).await.0,
         ErrorCode::Busy
@@ -826,7 +997,7 @@ async fn before_reboot_tasks_run_in_order_and_then_the_engine_reboots() {
     let calls = r.calls();
     assert!(position(&calls, "virsh shutdown macOS") < position(&calls, "virsh shutdown win-guest"), "{calls}");
     assert!(position(&calls, "virsh shutdown win-guest") < position(&calls, "docker stop"), "{calls}");
-    assert!(position(&calls, "docker stop") < position(&calls, "engine --restart reboot --yes"), "{calls}");
+    assert!(position(&calls, "docker stop") < position(&calls, "systemctl reboot"), "{calls}");
     assert!(calls.contains("docker stop -t 5 -- web"), "{calls}");
     assert_eq!(std::fs::read_to_string(r.dir.path().join("vms_running.txt")).unwrap().trim(), "", "both guests ended up shut off");
     assert_eq!(
@@ -852,7 +1023,7 @@ async fn a_failed_task_stops_the_reboot_unless_it_is_set_to_continue() {
     let rec = c.finished(&job).await;
     assert_eq!(rec.state, JobState::Failed, "{rec:?}");
     assert!(rec.note.unwrap_or_default().contains("shut down virtual machines"), "the note says which task failed");
-    assert!(!r.calls().contains("engine --restart reboot"), "the reboot must not happen after a failed task: {}", r.calls());
+    assert!(!r.calls().contains("systemctl reboot"), "the reboot must not happen after a failed task: {}", r.calls());
     assert!(c.log(&job, 0).await.lines.join("\n").contains("nothing was forced"));
     assert!(!r.calls().contains("virsh destroy"));
     // the same task set to continue lets the reboot go ahead
@@ -862,7 +1033,7 @@ async fn a_failed_task_stops_the_reboot_unless_it_is_set_to_continue() {
     let rec = c.finished(&job).await;
     assert_eq!(rec.state, JobState::Ok, "{rec:?}");
     assert!(rec.note.unwrap_or_default().contains("allowed to continue"));
-    assert!(r.calls().contains("engine --restart reboot --yes"));
+    assert!(r.calls().contains("systemctl reboot"), "{}", r.calls());
 }
 
 #[tokio::test]
@@ -879,21 +1050,22 @@ async fn waiting_for_idle_proceeds_when_the_work_ends_and_fails_when_it_does_not
     let rec = c.finished(&job).await;
     assert_eq!(rec.state, JobState::Failed, "{rec:?}");
     assert!(rec.note.unwrap_or_default().contains("still busy"), "the wait says why it gave up");
-    assert!(!r.calls().contains("engine --restart reboot"));
+    assert!(!r.calls().contains("systemctl reboot"));
     // the build ends while it waits
     put(&r, "ps_comm.txt", "cargo\n");
-    let dir = r.dir.path().to_path_buf();
-    let ender = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let _ = std::fs::remove_file(dir.join("ps_comm.txt"));
-    });
     let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    // the build ends once the wait has been seen to start (not after a fixed delay: a loaded machine starts the job late)
+    let started = Instant::now();
+    while !c.log(&job, 0).await.lines.iter().any(|l| l.contains("[waiting:")) {
+        assert!(started.elapsed() < Duration::from_secs(20), "the wait never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    unput(&r, "ps_comm.txt");
     let rec = c.finished(&job).await;
-    ender.await.unwrap();
     assert_eq!(rec.state, JobState::Ok, "{rec:?}");
     let log = c.log(&job, 0).await.lines.join("\n");
     assert!(log.contains("[waiting:") && log.contains("idle:"), "{log}");
-    assert!(r.calls().contains("engine --restart reboot --yes"));
+    assert!(r.calls().contains("systemctl reboot"));
 }
 
 #[tokio::test]
@@ -932,7 +1104,7 @@ async fn a_hook_is_only_run_if_a_person_installed_it_safely_and_that_is_checked_
     assert!(problems.is_empty() && usable == vec!["flush".to_string()]);
     let job = c.job(Operation::Reboot { verdict_id: id.clone() }).await;
     assert_eq!(c.finished(&job).await.state, JobState::Ok);
-    assert!(position(&r.calls(), "hook-ran") < position(&r.calls(), "engine --restart reboot"));
+    assert!(position(&r.calls(), "hook-ran") < position(&r.calls(), "systemctl reboot"));
     // a link to somewhere else is never followed
     std::fs::remove_file(&hook).unwrap();
     std::os::unix::fs::symlink("/bin/true", &hook).unwrap();
@@ -993,7 +1165,7 @@ async fn after_reboot_tasks_run_only_once_the_boot_id_has_changed() {
 
 #[tokio::test]
 async fn a_reboot_that_fails_does_not_leave_after_reboot_tasks_armed() {
-    let r = rig("ACTION=reboot\nRESTART_EXIT=1\n").await;
+    let r = rig("ACTION=reboot\nREBOOT_FAIL=1\n").await;
     let mut c = Client::connect(&r.socket).await;
     put(&r, "boot_id", "boot-1\n");
     let mut p = empty_policy();
@@ -1023,7 +1195,7 @@ async fn disabled_tasks_are_skipped_and_the_executor_still_works_with_no_policy(
     let job = c.job(Operation::Reboot { verdict_id: id }).await;
     assert_eq!(c.finished(&job).await.state, JobState::Ok);
     assert!(!r.calls().contains("virsh shutdown"), "{}", r.calls());
-    assert!(r.calls().contains("engine --restart reboot --yes"));
+    assert!(r.calls().contains("systemctl reboot"), "{}", r.calls());
 }
 
 #[tokio::test]
@@ -1068,7 +1240,7 @@ async fn shutdown_runs_the_before_tasks_then_powers_off_and_arms_nothing() {
     assert_eq!(rec.state, JobState::Ok, "{rec:?}");
     let calls = r.calls();
     assert!(position(&calls, "virsh shutdown macOS") < position(&calls, "systemctl poweroff"), "{calls}");
-    assert!(!calls.contains("--restart reboot"), "a shutdown never goes through the reboot engine: {calls}");
+    assert!(!calls.contains("systemctl reboot"), "a shutdown never reboots: {calls}");
     assert!(!r.dir.path().join("state").join("post-reboot.json").exists(), "after-reboot tasks must not be armed for a power-off");
     assert!(rec.summary.contains("shut down thishost"), "{rec:?}");
 }
@@ -1120,4 +1292,1059 @@ async fn a_blocking_busy_rule_also_refuses_a_shutdown() {
     let (code, msg) = c.err(Operation::Shutdown { host: "thishost".into() }).await;
     assert_eq!(code, ErrorCode::Refused);
     assert!(msg.contains("blocked"), "{msg}");
+}
+
+// ---- who may call, and which account the daemon runs as -----------------------------------------------------------------
+
+fn my_name() -> String {
+    nix::unistd::User::from_uid(nix::unistd::getuid()).unwrap().unwrap().name
+}
+
+fn record(r: &Rig) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(r.dir.path().join("install.json")).unwrap()).unwrap()
+}
+
+fn unit_text(r: &Rig, name: &str) -> String {
+    std::fs::read_to_string(r.dir.path().join("units").join(name)).unwrap_or_default()
+}
+
+async fn ok_as(c: &mut Client, who: &str, op: Operation) -> Reply {
+    match c.call_as(who, op).await {
+        Frame::Reply { reply, .. } => reply,
+        Frame::Error { code, message, .. } => panic!("unexpected error {code:?}: {message}"),
+    }
+}
+
+async fn err_as(c: &mut Client, who: &str, op: Operation) -> String {
+    match c.call_as(who, op).await {
+        Frame::Error { message, .. } => message,
+        Frame::Reply { reply, .. } => panic!("expected an error, got {reply:?}"),
+    }
+}
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[tokio::test]
+async fn who_may_call_is_changed_in_the_record_and_never_by_creating_anything() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    let me = my_name();
+    let Reply::Account { account } = ok_as(&mut c, "root", Operation::SetAccess { users: names(&[&me]), groups: names(&["root"]) }).await
+    else {
+        panic!()
+    };
+    assert_eq!(account.allowed_users, vec![me.clone()]);
+    assert_eq!(account.allowed_groups, vec!["root".to_string()]);
+    let rec = record(&r);
+    assert_eq!(rec["access"]["users"], serde_json::json!([me]));
+    assert_eq!(rec["access_revision"], 1);
+    assert_eq!(rec["account"]["mode"], "unknown", "a host with no record is not claimed to be anything it is not known to be");
+    // The record stays one line, which is what the installer's plain-text readers expect.
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("install.json")).unwrap().lines().count(), 1);
+    ok_as(&mut c, "root", Operation::SetAccess { users: names(&[&me, &me, "root"]), groups: vec![] }).await;
+    assert_eq!(record(&r)["access"]["users"], serde_json::json!([me]), "duplicates collapse and root is implicit");
+    assert_eq!(record(&r)["access_revision"], 2);
+    assert!(!r.calls().contains("useradd") && !r.calls().contains("groupadd"), "{}", r.calls());
+    // The status shows it.
+    let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
+    assert_eq!(status.account.unwrap().allowed_users, vec![me]);
+}
+
+#[tokio::test]
+async fn an_access_change_that_names_nobody_real_or_locks_the_caller_out_is_refused_and_changes_nothing() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    let me = my_name();
+    ok_as(&mut c, "root", Operation::SetAccess { users: names(&[&me]), groups: vec![] }).await;
+    let before = std::fs::read_to_string(r.dir.path().join("install.json")).unwrap();
+    for (op, why) in [
+        (Operation::SetAccess { users: names(&["no-such-user-overseer"]), groups: vec![] }, "no user"),
+        (Operation::SetAccess { users: vec![], groups: names(&["no-such-group-overseer"]) }, "no group"),
+        (Operation::SetAccess { users: vec![], groups: vec![] }, "remove your own access"),
+    ] {
+        let m = err_as(&mut c, &me, op).await;
+        assert!(m.contains(why), "{m}");
+    }
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("install.json")).unwrap(), before, "a refused change writes nothing");
+    // The caller may keep themselves in by group instead of by name.
+    let group = nix::unistd::Group::from_gid(nix::unistd::getgid()).unwrap().unwrap().name;
+    ok_as(&mut c, &me, Operation::SetAccess { users: vec![], groups: names(&[&group]) }).await;
+}
+
+#[tokio::test]
+async fn switching_to_an_existing_account_rewrites_the_units_and_record_and_schedules_the_restart() {
+    let Some(other) = nix::unistd::User::from_name("nobody").unwrap().filter(|u| u.uid != nix::unistd::getuid()) else { return };
+    let r = rig("").await;
+    std::fs::create_dir_all(r.dir.path().join("units")).unwrap();
+    std::fs::write(r.dir.path().join("units").join("overseerd.service"), "OLD DAEMON UNIT\n").unwrap();
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Switching { user, restart_in_secs } =
+        c.ok(Operation::SetAccount { account: AccountSpec::Existing { user: other.name.clone() } }).await
+    else {
+        panic!()
+    };
+    assert_eq!((user.as_str(), restart_in_secs), ("nobody", 1));
+    let unit = unit_text(&r, "overseerd.service");
+    assert!(unit.contains("User=nobody\n") && !unit.contains("@RUN_"), "{unit}");
+    assert!(
+        unit.contains(&format!("--access-file {}", r.dir.path().join("install.json").display())),
+        "the daemon reads who may call from the record: {unit}"
+    );
+    assert!(unit_text(&r, "overseer-exec.service").contains("--service-user nobody"));
+    let rec = record(&r);
+    assert_eq!(rec["account"]["user"], "nobody");
+    assert_eq!(rec["account"]["mode"], "existing");
+    assert_eq!(rec["account"]["user_created"], false, "an account that was there is never recorded as ours");
+    assert_eq!(rec["previous_account"], my_name());
+    let calls = r.calls();
+    assert!(!calls.contains("useradd") && !calls.contains("groupadd"), "an existing account is only named: {calls}");
+    assert!(calls.contains("systemctl daemon-reload"), "{calls}");
+    assert!(calls.contains("systemd-run") || calls.contains("fake-systemd-run"), "{calls}");
+    assert!(calls.contains("--on-active=1 --unit=overseer-account-switch --collect"), "{calls}");
+    assert!(calls.contains("restart overseerd.service overseer-exec.service"), "{calls}");
+    assert!(r.dir.path().join("state/account-switch/pending.json").exists(), "the switch waits to be confirmed");
+    assert_eq!(c.err(Operation::SetAccount { account: AccountSpec::Existing { user: "nobody".into() } }).await.0, ErrorCode::Busy);
+}
+
+#[tokio::test]
+async fn switching_to_a_new_account_creates_only_what_was_asked_with_exact_arguments() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    let Reply::Switching { user, .. } = c.ok(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await
+    else {
+        panic!()
+    };
+    assert_eq!(user, "svc-overseer");
+    let calls = r.calls();
+    assert!(calls.contains("fake-groupadd --system svc-overseer"), "{calls}");
+    assert!(
+        calls.contains(
+            "fake-useradd --system --gid svc-overseer --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin svc-overseer"
+        ),
+        "{calls}"
+    );
+    assert!(unit_text(&r, "overseerd.service").contains("User=svc-overseer\nGroup=svc-overseer\n"));
+    let rec = record(&r);
+    assert_eq!((rec["account"]["mode"].as_str(), rec["account"]["user_created"].as_bool()), (Some("created"), Some(true)));
+    assert!(!calls.contains("usermod") && !calls.contains("gpasswd") && !calls.contains("adduser"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_switch_that_cannot_start_is_refused_before_anything_is_written_or_undone_completely() {
+    let me = my_name();
+    // A name that exists is never taken over by "create"; a missing user is not invented by "existing".
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    for (spec, why) in [
+        (AccountSpec::Create { name: "nobody".into() }, "already exists"),
+        (AccountSpec::Existing { user: "no-such-user-overseer".into() }, "no user"),
+        (AccountSpec::Existing { user: me.clone() }, "already runs as"),
+    ] {
+        let (_, m) = c.err(Operation::SetAccount { account: spec }).await;
+        assert!(m.contains(why), "{m}");
+    }
+    assert!(!r.calls().contains("fake-useradd") && !r.dir.path().join("state/account-switch/pending.json").exists());
+    assert!(unit_text(&r, "overseerd.service").is_empty(), "nothing was written");
+
+    // useradd fails: the group made a moment ago is removed again and nothing else changed.
+    let r = rig("USERADD_FAIL=1\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let (_, m) = c.err(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    assert!(m.contains("could not create the account"), "{m}");
+    assert!(r.calls().contains("fake-groupdel svc-overseer"), "{}", r.calls());
+    assert!(unit_text(&r, "overseerd.service").is_empty() && !r.dir.path().join("state/account-switch/pending.json").exists());
+
+    // The restart cannot be scheduled: the previous units and record come back.
+    let r = rig("SYSTEMD_RUN_FAIL=1\n").await;
+    std::fs::create_dir_all(r.dir.path().join("units")).unwrap();
+    std::fs::write(r.dir.path().join("units/overseerd.service"), "OLD DAEMON UNIT\n").unwrap();
+    std::fs::write(r.dir.path().join("install.json"), "{\"old\":true}\n").unwrap();
+    let mut c = Client::connect(&r.socket).await;
+    let (_, m) = c.err(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    assert!(m.contains("could not schedule the restart") && m.contains("put back") && m.contains("left in place"), "{m}");
+    assert_eq!(unit_text(&r, "overseerd.service"), "OLD DAEMON UNIT\n");
+    assert!(unit_text(&r, "overseer-exec.service").is_empty(), "a unit that did not exist is removed again");
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("install.json")).unwrap(), "{\"old\":true}\n");
+    assert!(!r.dir.path().join("state/account-switch/pending.json").exists());
+
+    // The template is missing: a clear refusal, nothing created.
+    let r = rig("").await;
+    std::fs::remove_file(r.dir.path().join("templates/overseerd.service.in")).unwrap();
+    let mut c = Client::connect(&r.socket).await;
+    let (code, m) = c.err(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(m.contains("unit templates") && !r.calls().contains("fake-useradd"), "{m}");
+}
+
+#[tokio::test]
+async fn a_switch_is_refused_while_a_job_runs() {
+    let r = rig("STEPS=100\nDELAY=0.2\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    let (code, _) = c.err(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    assert_eq!(code, ErrorCode::Busy);
+    assert!(!r.calls().contains("fake-useradd"));
+    c.ok(Operation::Interrupt {}).await;
+}
+
+#[tokio::test]
+async fn a_switch_is_kept_once_the_daemon_answers_under_the_new_account() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    c.ok(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    let pending = r.dir.path().join("state/account-switch/pending.json");
+    assert!(pending.exists());
+    std::fs::write(r.dir.path().join("overseerd.sock"), "").unwrap(); // the new daemon's socket is there
+    r.exec.resume_account_switch(); // what the restarted executor does first
+    let start = Instant::now();
+    while pending.exists() && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!pending.exists(), "the change was confirmed");
+    assert!(unit_text(&r, "overseerd.service").contains("User=svc-overseer"), "and kept");
+    assert!(!r.dir.path().join("state/account-switch/note").exists());
+}
+
+#[tokio::test]
+async fn a_switch_whose_daemon_never_comes_back_is_undone_and_the_status_says_so() {
+    let r = rig("OVERSEERD_DOWN=1\n").await;
+    std::fs::create_dir_all(r.dir.path().join("units")).unwrap();
+    std::fs::write(r.dir.path().join("units/overseerd.service"), "OLD DAEMON UNIT\n").unwrap();
+    std::fs::write(r.dir.path().join("units/overseer-exec.service"), "OLD EXEC UNIT\n").unwrap();
+    let mut c = Client::connect(&r.socket).await;
+    c.ok(Operation::SetAccount { account: AccountSpec::Create { name: "svc-overseer".into() } }).await;
+    std::fs::write(r.dir.path().join("overseerd.sock"), "").unwrap();
+    r.exec.resume_account_switch();
+    let note = r.dir.path().join("state/account-switch/note");
+    let start = Instant::now();
+    while !note.exists() && start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(note.exists(), "the failure was recorded");
+    while !r.calls().contains("--no-block restart") && start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(50)).await; // the restart follows the note
+    }
+    assert_eq!(unit_text(&r, "overseerd.service"), "OLD DAEMON UNIT\n");
+    assert_eq!(unit_text(&r, "overseer-exec.service"), "OLD EXEC UNIT\n");
+    assert!(!r.dir.path().join("state/account-switch/pending.json").exists());
+    assert!(r.calls().contains("--no-block restart overseerd.service overseer-exec.service"), "{}", r.calls());
+    let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
+    assert!(status.account.unwrap().note.unwrap().contains("was undone"));
+}
+
+// ---- E3: native restart and reboot ---------------------------------------------------------------------------------
+
+/// The lines of the call log that are about stopping, rebooting or powering off the machine.
+fn power_calls(r: &Rig) -> Vec<String> {
+    r.calls()
+        .lines()
+        .filter(|l| ["reboot", "poweroff", "halt", "kexec", "force", "destroy", "kill"].iter().any(|w| l.contains(w)))
+        .map(String::from)
+        .collect()
+}
+
+async fn log_text(c: &mut Client, job: &JobId) -> String {
+    c.log(job, 0).await.lines.join("\n")
+}
+
+fn policy_with_vms_not_busy() -> Policy {
+    let mut p = empty_policy();
+    p.busy.vms = false; // the guests are the very thing these tests stop
+    p
+}
+
+#[tokio::test]
+async fn restart_and_reboot_run_inside_the_executor() {
+    let r = rig("ACTION=services\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    r.conf("ACTION=reboot\n");
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    let calls = r.calls();
+    assert!(calls.contains("systemctl try-restart -- smbd.service") && calls.contains("systemctl reboot"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_policy_typo_refuses_a_restart_and_a_reboot_before_any_job_exists() {
+    let r = rig("BAD_POLICY=1\nACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    for op in [Operation::RestartServices { units: vec![] }, Operation::Reboot { verdict_id: "0000000000000000".into() }] {
+        let (code, msg) = c.err(op).await;
+        assert_eq!(code, ErrorCode::Unavailable);
+        assert!(msg.contains("policy.conf:2") && msg.contains("frobnicate"), "{msg}");
+    }
+    let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+    assert!(jobs.is_empty() && r.calls().is_empty(), "{}", r.calls());
+}
+
+#[tokio::test]
+async fn restarting_everything_restarts_each_safe_unit_with_its_own_call_and_leaves_reboot_only_units() {
+    let r = rig("ACTION=services\nEXTRA_SERVICES=cups.service\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+    let calls = r.calls();
+    // (the fixture's `gdm3` has no `.service` suffix, so the reboot-only pattern does not match it)
+    assert!(position(&calls, "try-restart -- smbd.service") < position(&calls, "try-restart -- cups.service"), "{calls}");
+    assert!(!calls.contains("dbus"), "reboot-only units are not touched: {calls}");
+    assert!(!calls.contains("systemctl restart") && !calls.contains("systemctl start"), "only try-restart: {calls}");
+    let log = log_text(&mut c, &job).await;
+    assert!(log.contains("restarted: smbd.service, gdm3, cups.service") && log.contains("left for a reboot: dbus.service"), "{log}");
+}
+
+#[tokio::test]
+async fn one_failing_unit_is_named_and_the_others_still_restart() {
+    let r = rig("ACTION=services\nEXTRA_SERVICES=cups.service\nFAIL_RESTART=smbd.service\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    let note = rec.note.unwrap_or_default();
+    assert!(note.contains("restarting smbd.service failed") && !note.contains("restarting cups"), "{note}");
+    assert!(r.calls().contains("try-restart -- cups.service"), "the rest continued: {}", r.calls());
+}
+
+#[tokio::test]
+async fn a_required_service_that_does_not_come_back_is_a_problem_and_one_that_does_is_not() {
+    let r = rig("ACTION=services\nPOLICY='require-service smbd.service'\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+    assert!(log_text(&mut c, &job).await.contains("required services are running"));
+    r.conf("ACTION=services\nPOLICY='require-service smbd.service'\nBREAK_AFTER=smbd.service\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    assert!(rec.note.unwrap_or_default().contains("smbd.service was running before the restart and is now failed"));
+    // a unit that was not running before the restart is not required to be running after it
+    r.conf("ACTION=services\nPOLICY='require-service smbd.service'\nINACTIVE=smbd.service\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+}
+
+#[tokio::test]
+async fn graceful_docker_stops_the_containers_around_a_docker_restart_and_starts_them_again() {
+    let r = rig("ACTION=services\nEXTRA_SERVICES=docker.service\nPOLICY='graceful docker'\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "containers_running.txt", "web\ndb\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+    let calls = r.calls();
+    assert!(position(&calls, "docker stop -t 5 -- web db") < position(&calls, "try-restart -- docker.service"), "{calls}");
+    assert!(position(&calls, "try-restart -- docker.service") < position(&calls, "docker start web db"), "{calls}");
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("containers_running.txt")).unwrap().lines().count(), 2, "both run again");
+    // without the rule, a docker restart touches no container itself (they go down with the daemon when live-restore is off)
+    r.conf("ACTION=services\nEXTRA_SERVICES=docker.service\n");
+    let before = r.calls().matches("docker stop").count();
+    let job = c.job(Operation::RestartServices { units: vec![UnitName::new("docker.service").unwrap()] }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    assert_eq!(r.calls().matches("docker stop").count(), before);
+}
+
+#[tokio::test]
+async fn a_container_that_will_not_stop_fails_the_restart_before_any_unit_is_touched_and_the_stopped_ones_come_back() {
+    let r = rig("ACTION=services\nEXTRA_SERVICES=docker.service\nPOLICY='graceful docker'\nSTUBBORN_CONTAINER=db\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "containers_running.txt", "web\ndb\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    assert!(rec.note.unwrap_or_default().contains("did not stop"), "the note says why");
+    let calls = r.calls();
+    assert!(!calls.contains("try-restart"), "no unit was restarted: {calls}");
+    assert!(calls.contains("docker start web"), "the container that had stopped was started again: {calls}");
+    assert!(power_calls(&r).is_empty(), "{calls}");
+}
+
+#[tokio::test]
+async fn a_graceful_rule_that_cannot_be_honoured_refuses_before_anything_is_stopped() {
+    let r = rig("ACTION=reboot\nPOLICY='graceful libvirt'\nVIRSH_LIST_FAIL=1\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "vms_running.txt", "macOS\n");
+    let id = reboot_id(&mut c).await;
+    let (code, msg) = c.err(Operation::Reboot { verdict_id: id }).await;
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(msg.contains("graceful libvirt") && msg.contains("Nothing was stopped"), "{msg}");
+    r.conf("ACTION=services\nEXTRA_SERVICES=docker.service\nPOLICY='graceful docker'\nDOCKER_PS_FAIL=1\n");
+    let (code, msg) = c.err(Operation::RestartServices { units: vec![] }).await;
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(msg.contains("graceful docker"), "{msg}");
+    let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+    assert!(jobs.is_empty(), "no job was left behind");
+    assert!(r.calls().is_empty(), "nothing ran: {}", r.calls());
+}
+
+#[tokio::test]
+async fn a_graceful_policy_is_honoured_on_a_reboot_after_the_tasks_and_before_the_reboot() {
+    let r = rig("ACTION=reboot\nPOLICY='graceful libvirt docker'\nPOLICY='graceful-timeout 1'\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "vms_running.txt", "macOS\nwin-guest\n");
+    put(&r, "containers_running.txt", "web\ndb\n");
+    save_policy(&mut c, policy_with_vms_not_busy()).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+    let calls = r.calls();
+    assert!(position(&calls, "virsh shutdown macOS") < position(&calls, "docker stop -t 1 -- web db"), "{calls}");
+    assert!(position(&calls, "docker stop") < position(&calls, "systemctl reboot"), "{calls}");
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("vms_running.txt")).unwrap().trim(), "");
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("containers_running.txt")).unwrap().trim(), "");
+    assert!(log_text(&mut c, &job).await.contains("all containers stopped"));
+    assert!(!calls.contains("virsh destroy"));
+}
+
+#[tokio::test]
+async fn graceful_on_a_host_with_nothing_to_stop_is_a_no_op_not_an_error() {
+    let r = rig("ACTION=reboot\nPOLICY='graceful libvirt docker'\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    let log = log_text(&mut c, &job).await;
+    assert!(log.contains("no virtual machine is running") && log.contains("no container is running"), "{log}");
+    // and a host with neither tool installed has nothing for the rule to do
+    std::fs::remove_file(r.dir.path().join("fake-virsh.sh")).unwrap();
+    std::fs::remove_file(r.dir.path().join("fake-docker.sh")).unwrap();
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    assert!(log_text(&mut c, &job).await.contains("is not installed, so 'graceful libvirt' has nothing to stop"));
+}
+
+#[tokio::test]
+async fn a_guest_or_container_that_will_not_stop_fails_the_reboot_and_nothing_is_forced() {
+    for (conf, what) in [
+        ("ACTION=reboot\nPOLICY='graceful libvirt'\nPOLICY='graceful-timeout 1'\nSTUBBORN=macOS\n", "still running after the time limit"),
+        ("ACTION=reboot\nPOLICY='graceful docker'\nSTUBBORN_CONTAINER=db\n", "still running after the time limit: db"),
+    ] {
+        let r = rig(conf).await;
+        let mut c = Client::connect(&r.socket).await;
+        put(&r, "boot_id", "boot-1\n");
+        put(&r, "vms_running.txt", "macOS\n");
+        put(&r, "containers_running.txt", "web\ndb\n");
+        let mut p = policy_with_vms_not_busy();
+        p.after_reboot = vec![task("start-vms", TaskKind::StartVms { names: vec!["macOS".into()] })];
+        save_policy(&mut c, p).await;
+        let id = reboot_id(&mut c).await;
+        let job = c.job(Operation::Reboot { verdict_id: id }).await;
+        let rec = c.finished(&job).await;
+        assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+        assert!(log_text(&mut c, &job).await.contains(what), "{conf}");
+        assert!(power_calls(&r).is_empty(), "nothing was rebooted or forced: {:?}", power_calls(&r));
+        assert!(!r.dir.path().join("state").join("post-reboot.json").exists(), "after-reboot tasks were never armed");
+    }
+}
+
+#[tokio::test]
+async fn a_blocker_that_appears_during_a_long_task_refuses_the_reboot_before_graceful_stops_anything() {
+    // The before-task is a hook that, while it runs, makes a DKMS module unbuilt for the newest kernel: the check at the
+    // start of the request passed, so only the second check, after the tasks, can catch it.
+    let r = rig("ACTION=reboot\nPOLICY='graceful docker'\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "boot_id", "boot-1\n");
+    put(&r, "containers_running.txt", "web\n");
+    let hooks = r.dir.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = hooks.join("slow");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 0.3\necho BLOCKERS=1 >> \"$(dirname \"$0\")/../fake.conf\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut p = empty_policy();
+    p.before_reboot = vec![task("slow", TaskKind::RunHook { name: "slow".into(), timeout_minutes: 1 })];
+    p.after_reboot = vec![task("start-all", TaskKind::StartContainers { names: vec![] })];
+    save_policy(&mut c, p).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    let note = rec.note.unwrap_or_default();
+    assert!(note.contains("no longer safe") && note.contains("DKMS"), "{note}");
+    let calls = r.calls();
+    assert!(!calls.contains("docker stop"), "graceful must not stop anything after a blocker appeared: {calls}");
+    assert!(power_calls(&r).is_empty(), "{calls}");
+    assert!(!r.dir.path().join("state").join("post-reboot.json").exists(), "after-reboot tasks were not left armed");
+    let log = log_text(&mut c, &job).await;
+    assert!(log.find("$ hook slow").unwrap() < log.find("$ check again that a reboot is still safe").unwrap(), "{log}");
+}
+
+#[tokio::test]
+async fn the_second_check_passes_quietly_when_nothing_changed() {
+    let r = rig("ACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    assert!(log_text(&mut c, &job).await.contains("no blocker: a reboot is still safe"));
+}
+
+#[tokio::test]
+async fn systemctl_reboot_is_the_only_way_to_reboot_and_when_it_fails_nothing_else_is_tried() {
+    let r = rig("ACTION=reboot\nREBOOT_FAIL=1\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "boot_id", "boot-1\n");
+    let mut p = empty_policy();
+    p.after_reboot = vec![task("start-vms", TaskKind::StartVms { names: vec!["macOS".into()] })];
+    save_policy(&mut c, p).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    assert!(rec.note.unwrap_or_default().contains("systemctl reboot"));
+    assert_eq!(power_calls(&r), ["systemctl reboot"], "one reboot request, no fallback");
+    assert!(!r.dir.path().join("state").join("post-reboot.json").exists(), "the marker is removed");
+    assert!(rec.summary.starts_with("reboot"), "recover() relies on this to say the host restarted: {}", rec.summary);
+}
+
+#[tokio::test]
+async fn a_restart_or_reboot_is_refused_while_another_run_holds_the_run_lock() {
+    let r = rig("ACTION=reboot\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = reboot_id(&mut c).await;
+    let held = overseer_engine::lock::acquire(&r.dir.path().join("run.lock")).unwrap();
+    let (code, msg) = c.err(Operation::Reboot { verdict_id: id.clone() }).await;
+    assert_eq!(code, ErrorCode::Busy);
+    assert!(msg.contains("holds") && msg.contains(&std::process::id().to_string()), "{msg}");
+    r.conf("ACTION=services\n");
+    assert_eq!(c.err(Operation::RestartServices { units: vec![] }).await.0, ErrorCode::Busy);
+    let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+    assert!(jobs.is_empty() && r.calls().is_empty(), "no job and no side effect: {}", r.calls());
+    drop(held);
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+    // the lock is released when the job ends, so the next run can take it
+    assert!(overseer_engine::lock::acquire(&r.dir.path().join("run.lock")).is_ok());
+}
+
+#[tokio::test]
+async fn an_interrupt_during_the_graceful_wait_ends_the_job_and_nothing_is_rebooted() {
+    let r = rig("ACTION=reboot\nPOLICY='graceful libvirt'\nPOLICY='graceful-timeout 20'\nSTUBBORN=macOS\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "boot_id", "boot-1\n");
+    put(&r, "vms_running.txt", "macOS\n");
+    let mut p = policy_with_vms_not_busy();
+    p.after_reboot = vec![task("start-vms", TaskKind::StartVms { names: vec!["macOS".into()] })];
+    save_policy(&mut c, p).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    c.ok(Operation::Interrupt {}).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Interrupted, "{rec:?}");
+    assert!(power_calls(&r).is_empty(), "{:?}", power_calls(&r));
+    assert!(!r.dir.path().join("state").join("post-reboot.json").exists());
+}
+
+#[tokio::test]
+async fn an_interrupt_while_containers_stop_for_a_docker_restart_restarts_nothing() {
+    let r = rig("ACTION=services\nEXTRA_SERVICES=docker.service\nPOLICY='graceful docker'\nSTOP_DELAY=20\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    put(&r, "containers_running.txt", "web\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    c.ok(Operation::Interrupt {}).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Interrupted, "{rec:?}");
+    assert!(!r.calls().contains("try-restart"), "no unit was restarted after the interrupt: {}", r.calls());
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("containers_running.txt")).unwrap().trim(), "web");
+}
+
+fn hook_policy(name: &str, minutes: u32) -> Policy {
+    let mut p = empty_policy();
+    p.before_reboot = vec![task(name, TaskKind::RunHook { name: name.into(), timeout_minutes: minutes })];
+    p
+}
+
+fn install_hook(r: &Rig, name: &str, body: &str) {
+    let hooks = r.dir.path().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = hooks.join(name);
+    std::fs::write(&hook, body).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn a_hook_that_overruns_is_asked_with_sigint_and_a_polite_one_ends_the_job_with_a_note() {
+    let r = rig_with("ACTION=reboot\n", Duration::from_millis(400), None).await;
+    let mut c = Client::connect(&r.socket).await;
+    install_hook(&r, "slow", "#!/bin/sh\nexec sleep 30\n");
+    save_policy(&mut c, hook_policy("slow", 1)).await;
+    let id = reboot_id(&mut c).await;
+    let started = Instant::now();
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    assert!(rec.note.unwrap_or_default().contains("did not finish in time"));
+    assert!(started.elapsed() < Duration::from_secs(10), "SIGINT ended it, no waiting for the full 30 s");
+    assert!(log_text(&mut c, &job).await.contains("asking it to stop (SIGINT)"));
+    assert!(power_calls(&r).is_empty());
+}
+
+#[tokio::test]
+async fn a_hook_that_ignores_sigint_and_sigterm_is_never_killed_and_the_job_fails_with_a_note() {
+    let r = rig_with("ACTION=reboot\n", Duration::from_millis(400), None).await;
+    let mut c = Client::connect(&r.socket).await;
+    install_hook(&r, "stubborn", "#!/bin/sh\ntrap '' INT TERM\necho $$ > \"$(dirname \"$0\")/../hook.pid\"\nsleep 5\n");
+    save_policy(&mut c, hook_policy("stubborn", 1)).await;
+    let id = reboot_id(&mut c).await;
+    let job = c.job(Operation::Reboot { verdict_id: id }).await;
+    let rec = c.finished(&job).await;
+    assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+    let note = rec.note.unwrap_or_default();
+    assert!(note.contains("SIGINT and SIGTERM") && note.contains("nothing was killed"), "{note}");
+    let log = log_text(&mut c, &job).await;
+    assert!(log.contains("(SIGINT)") && log.contains("SIGTERM sent") && log.contains("never kills"), "{log}");
+    let pid = std::fs::read_to_string(r.dir.path().join("hook.pid")).unwrap().trim().to_string();
+    assert!(Path::new(&format!("/proc/{pid}")).exists(), "the hook is still running: it was left alone, not killed");
+    assert!(power_calls(&r).is_empty(), "the reboot did not happen");
+    // the executor is free for the next job, so one stuck hook cannot wedge the queue
+    r.conf("ACTION=services\n");
+    let job = c.job(Operation::RestartServices { units: vec![] }).await;
+    assert_eq!(c.finished(&job).await.state, JobState::Ok);
+}
+
+#[test]
+fn the_native_restart_code_has_no_forced_stop_or_power_off_in_it() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // run.rs spawns every command the executor runs (`capture` for the short ones): it is part of this promise too.
+    let mut files = vec![dir.join("ops.rs"), dir.join("run.rs")];
+    files.extend(std::fs::read_dir(dir.join("ops")).unwrap().flatten().map(|e| e.path()));
+    for path in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            for bad in [
+                "SIGKILL",
+                ".kill()",
+                "start_kill",
+                "kill_on_drop(true)",
+                "kill -9",
+                "destroy",
+                "reboot -f",
+                "poweroff -f",
+                "\"--force\"",
+                "\"-f\"",
+                "sysrq",
+            ] {
+                assert!(!code.contains(bad), "{}:{}: {line}", path.display(), n + 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn run_options_change_the_upgrade_the_cache_clean_and_the_skipped_stages() {
+    let r = rig("STEPS=1\nDELAY=0.01\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let options = RunOptions { safe_upgrade: true, autoclean: true, skip: vec![SkipStage::SnapPrune, SkipStage::Firmware] };
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: options.clone() }).await;
+    let rec = c.finished(&id).await;
+    assert_eq!(rec.state, JobState::Ok);
+    // The approver and the audit log see the options, not just "apply all".
+    assert_eq!(rec.summary, "apply all (safe upgrade, autoclean, skip snap-prune firmware)");
+    let calls = r.calls();
+    assert!(calls.contains("upgrade --with-new-pkgs") && !calls.contains("full-upgrade"), "{calls}");
+    assert!(calls.contains("autoclean") && !calls.contains(" clean"), "{calls}");
+    let log = c.log(&id, 0).await.lines.join("\n");
+    assert!(log.contains("snap-prune") && log.contains("firmware"), "the skipped stages are named in the run log: {log}");
+}
+
+#[tokio::test]
+async fn the_default_options_still_run_a_full_upgrade_and_clean_the_whole_cache() {
+    let r = rig("STEPS=1\nDELAY=0.01\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: RunOptions::default() }).await;
+    let rec = c.finished(&id).await;
+    assert_eq!(rec.summary, "apply all");
+    let calls = r.calls();
+    assert!(calls.contains("full-upgrade") && !calls.contains("with-new-pkgs"), "{calls}");
+    assert!(!calls.contains("autoclean"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_plan_with_options_previews_the_same_run() {
+    let r = rig("ACTION=none\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    let options = RunOptions { safe_upgrade: false, autoclean: false, skip: vec![SkipStage::Autoremove, SkipStage::RcPurge] };
+    let Reply::Plan { doc, .. } = c.ok(Operation::Plan { options }).await else { panic!() };
+    let skipped: Vec<&str> = doc["policy"]["skipped_stages"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
+    assert!(skipped.contains(&"autoremove") && skipped.contains(&"rc-purge"), "{skipped:?}");
+    let Reply::Plan { doc, .. } = c.ok(Operation::Plan { options: RunOptions::default() }).await else { panic!() };
+    assert!(!doc["policy"]["skipped_stages"].as_array().unwrap().iter().any(|s| s == "autoremove"));
+}
+
+#[tokio::test]
+async fn options_on_a_package_list_and_unknown_stages_are_refused_before_anything_runs() {
+    let r = rig("STEPS=1\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    for bad in [
+        r#"{"v":1,"id":1,"on_behalf_of":"t","request":{"op":"apply","scope":{"kind":"packages","names":["libtiff6"]},"options":{"safe_upgrade":true}}}"#,
+        r#"{"v":1,"id":1,"on_behalf_of":"t","request":{"op":"apply","scope":{"kind":"all"},"options":{"skip":["upgrade"]}}}"#,
+        r#"{"v":1,"id":1,"on_behalf_of":"t","request":{"op":"apply","scope":{"kind":"all"},"options":{"skip":["snap-prune; reboot"]}}}"#,
+        r#"{"v":1,"id":1,"on_behalf_of":"t","request":{"op":"apply","scope":{"kind":"all"},"options":{"command":"id"}}}"#,
+    ] {
+        match c.raw(bad).await {
+            Some(Frame::Error { code: ErrorCode::Invalid, .. }) => {}
+            other => panic!("{bad} -> {other:?}"),
+        }
+    }
+    assert!(r.calls().is_empty(), "{}", r.calls());
+}
+
+#[tokio::test]
+async fn a_policy_that_requires_the_safe_upgrade_and_obsolete_cache_clean_binds_every_run() {
+    let r = rig("STEPS=1\nDELAY=0.01\nPOLICY=upgrade-mode safe\nPOLICY=cache-clean obsolete\n").await;
+    let mut c = Client::connect(&r.socket).await;
+    // The plan previews what the run will do, whatever the request asks for.
+    let Reply::Plan { doc, .. } = c.ok(Operation::Plan { options: RunOptions::default() }).await else { panic!() };
+    assert_eq!(doc["apt"]["full_upgrade"], false, "{doc}");
+    assert!(doc["policy"]["rules"].to_string().contains("upgrade-mode: safe"), "{doc}");
+    // An ordinary update, with no options, still obeys the device's settings.
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: RunOptions::default() }).await;
+    assert_eq!(c.finished(&id).await.state, JobState::Ok);
+    let calls = r.calls();
+    assert!(calls.contains("upgrade --with-new-pkgs") && !calls.contains("full-upgrade"), "{calls}");
+    assert!(calls.contains("autoclean"), "{calls}");
+}
+
+// ---- update settings (the managed block of the policy file) --------------------------------------------
+
+/// Write a policy file the way root would own it: mode 0644 whatever the test process's umask.
+fn put_policy(file: &Path, text: &str) {
+    std::fs::write(file, text).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+fn lock_of(name: &str) -> PackageLock {
+    PackageLock { package: pkg(name), version: None, since: None }
+}
+
+async fn read_settings(c: &mut Client) -> SettingsInfo {
+    let Reply::UpdateSettings { info } = c.ok(Operation::GetUpdateSettings {}).await else { panic!() };
+    info
+}
+
+#[tokio::test]
+async fn settings_are_written_to_a_block_in_the_policy_file_and_locks_hold_and_release_packages() {
+    let r = rig("").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "# mine\nhold nvidia-*\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    assert!(info.exists && info.writable && info.managed == UpdateSettings::default(), "{info:?}");
+    assert_eq!(info.file.hold, ["nvidia-*"]);
+
+    let want = UpdateSettings {
+        upgrade_mode: UpgradeMode::Safe,
+        cache_clean: CacheClean::Obsolete,
+        skip: vec![SkipStage::SnapPrune],
+        locks: vec![lock_of("libtiff6"), lock_of("curl")],
+    };
+    let Reply::UpdateSettings { info: after } =
+        c.ok(Operation::SetUpdateSettings { expect_revision: info.revision.clone(), settings: want.clone() }).await
+    else {
+        panic!()
+    };
+    // The packages were held at once, the owner's text is untouched, and the new block is in the file.
+    let calls = r.calls();
+    assert!(calls.contains("apt-mark hold libtiff6") && calls.contains("apt-mark hold curl"), "{calls}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# mine\nhold nvidia-*\n"), "{text}");
+    assert!(
+        text.contains("upgrade-mode safe") && text.contains("cache-clean obsolete") && text.contains("skip-stage snap-prune"),
+        "{text}"
+    );
+    assert!(text.contains("hold libtiff6") && text.contains("hold curl"), "{text}");
+    assert_eq!(after.managed.upgrade_mode, UpgradeMode::Safe);
+    assert!(after.managed.locks.iter().all(|l| l.since.is_some()), "a new lock is dated by the machine: {after:?}");
+    assert_ne!(after.revision, info.revision);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o644, "the file keeps its mode");
+    assert!(std::fs::read_dir(r.dir.path().join("state/policy-backups")).unwrap().count() == 1, "the old text was kept");
+
+    // A stale revision is refused and changes nothing.
+    let (code, msg) =
+        c.err(Operation::SetUpdateSettings { expect_revision: info.revision.clone(), settings: UpdateSettings::default() }).await;
+    assert_eq!(code, ErrorCode::Stale, "{msg}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    // Unlocking releases the package, but never one the owner holds by hand.
+    let keep_curl = UpdateSettings { locks: vec![lock_of("curl")], ..want };
+    c.ok(Operation::SetUpdateSettings { expect_revision: after.revision.clone(), settings: keep_curl }).await;
+    let calls = r.calls();
+    assert!(calls.contains("apt-mark unhold libtiff6") && !calls.contains("apt-mark unhold curl"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_failed_hold_changes_nothing_and_undoes_what_was_done() {
+    let r = rig("FAIL_HOLD=openssh-server\n").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6"), lock_of("openssh-server")], ..UpdateSettings::default() };
+    let (code, msg) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    assert!(msg.contains("nothing was changed") && msg.contains("openssh-server"), "{msg}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hold x\n");
+    let calls = r.calls();
+    assert!(calls.contains("apt-mark hold libtiff6") && calls.contains("apt-mark unhold libtiff6"), "the first hold was undone: {calls}");
+}
+
+/// Audit 2026-12-06: the undo after a failed change used to `unhold` a package that was already on hold before the change
+/// began (a hold the person or another tool had made), and said nothing when a mark could not be put back.
+#[tokio::test]
+async fn a_failed_change_never_releases_a_hold_that_was_there_before_and_says_what_it_could_not_put_back() {
+    // `curl` is already held by something else; `libtiff6` is not. The second lock fails.
+    let r = rig("HELD=curl\nFAIL_HOLD=openssh-server\n").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("curl"), lock_of("libtiff6"), lock_of("openssh-server")], ..UpdateSettings::default() };
+    let (code, msg) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    let calls = r.calls();
+    assert!(!calls.contains("apt-mark hold curl"), "a package that is already held needs no mark: {calls}");
+    assert!(calls.contains("apt-mark hold libtiff6") && calls.contains("apt-mark unhold libtiff6"), "{calls}");
+    assert!(!calls.contains("apt-mark unhold curl"), "the earlier hold on curl is not undone: {calls}");
+    assert!(!msg.contains("could not be put back"), "{msg}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hold x\n");
+
+    // A mark that cannot be put back is named in the error, so nobody believes the host is as it was.
+    let r = rig("FAIL_HOLD=openssh-server\nFAIL_UNHOLD=libtiff6\n").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6"), lock_of("openssh-server")], ..UpdateSettings::default() };
+    let (code, msg) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    assert!(msg.contains("could not be put back") && msg.contains("apt-mark unhold libtiff6"), "{msg}");
+}
+
+/// Audit round 2: saving settings used to turn a CRLF policy file into an LF one.
+#[tokio::test]
+async fn saving_settings_keeps_a_crlf_policy_file_crlf() {
+    let r = rig("").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "# mine\r\nhold nvidia-*\r\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    assert_eq!(info.file.hold, ["nvidia-*"], "a CRLF file reads cleanly: {info:?}");
+    let want = UpdateSettings { upgrade_mode: UpgradeMode::Safe, ..UpdateSettings::default() };
+    c.ok(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# mine\r\nhold nvidia-*\r\n") && text.contains("upgrade-mode safe\r\n"), "{text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF was introduced: {text:?}");
+}
+
+/// Audit round 2: a slow package manager used to be able to hold a settings change far past the daemon's 600 s request
+/// limit. The marks now share one budget; a change that runs out is refused and its finished marks are undone.
+#[tokio::test]
+async fn a_settings_change_that_runs_out_of_time_is_refused_and_undoes_its_marks() {
+    let limits = overseer_exec::SettingsLimits {
+        plan: Duration::from_secs(20),
+        mark: Duration::from_secs(5),
+        marks_total: Duration::from_millis(1500),
+        undo_total: Duration::from_secs(10),
+    };
+    let r = rig_full("MARK_DELAY=1\n", Duration::from_secs(30), None, limits).await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6"), lock_of("curl"), lock_of("openssh-server")], ..UpdateSettings::default() };
+    let started = std::time::Instant::now();
+    let (code, msg) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    assert!(msg.contains("nothing was changed") && !msg.contains("could not be put back"), "{msg}");
+    assert!(started.elapsed() < Duration::from_secs(8), "the change stopped at its budget: {:?}", started.elapsed());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hold x\n", "the file is untouched");
+    let calls = r.calls();
+    assert!(
+        calls.contains("apt-mark hold libtiff6") && calls.contains("apt-mark unhold libtiff6"),
+        "the finished mark was undone: {calls}"
+    );
+    assert!(calls.contains("apt-mark unhold curl"), "the mark that was cut short is put back too, as it may have taken effect: {calls}");
+    assert!(!calls.contains("openssh-server"), "no mark was started once the budget was spent: {calls}");
+}
+
+/// The undo has its own, smaller budget; what it cannot reach is named instead of being claimed undone.
+#[tokio::test]
+async fn an_undo_that_runs_out_of_time_names_the_marks_it_did_not_put_back() {
+    let limits = overseer_exec::SettingsLimits {
+        plan: Duration::from_secs(20),
+        mark: Duration::from_secs(5),
+        marks_total: Duration::from_secs(20),
+        undo_total: Duration::from_millis(1500),
+    };
+    let r = rig_full("MARK_DELAY=1\nFAIL_HOLD=openssh-server\n", Duration::from_secs(30), None, limits).await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6"), lock_of("curl"), lock_of("openssh-server")], ..UpdateSettings::default() };
+    let (code, msg) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    assert_eq!(code, ErrorCode::Refused, "{msg}");
+    // Undo runs newest first: curl gets 1 s, libtiff6 is cut short by the 0.5 s left and is reported.
+    assert!(msg.contains("could not be put back") && msg.contains("apt-mark unhold libtiff6"), "{msg}");
+    assert!(!msg.contains("apt-mark unhold curl"), "{msg}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hold x\n");
+}
+
+/// A release only unholds what the package manager actually holds: a lock whose hold was already removed by hand is
+/// dropped from the block without a mark that could fail or surprise.
+#[tokio::test]
+async fn releasing_a_lock_that_is_no_longer_held_makes_no_package_mark() {
+    let r = rig("").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "# mine\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let Reply::UpdateSettings { info } = c
+        .ok(Operation::SetUpdateSettings {
+            expect_revision: info.revision,
+            settings: UpdateSettings { locks: vec![lock_of("curl")], ..Default::default() },
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert!(r.calls().contains("apt-mark hold curl"));
+    // someone releases it outside Overseer
+    std::fs::write(r.dir.path().join("calls.log"), "").unwrap();
+    c.ok(Operation::SetUpdateSettings { expect_revision: info.revision, settings: UpdateSettings::default() }).await;
+    assert!(!r.calls().contains("apt-mark"), "nothing to release: {}", r.calls());
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("hold curl"));
+}
+
+#[tokio::test]
+async fn a_broken_or_untrusted_policy_file_is_reported_and_never_rewritten() {
+    let r = rig("").await;
+    let file = r.dir.path().join("policy.conf");
+    let mut c = Client::connect(&r.socket).await;
+    // A typo in the owner's part.
+    put_policy(&file, "hold x\nfrobnicate\n");
+    assert_eq!(c.err(Operation::GetUpdateSettings {}).await.0, ErrorCode::Unavailable);
+    let (code, _) = c
+        .err(Operation::SetUpdateSettings {
+            expect_revision: overseer_proto::settings::text_revision("hold x\nfrobnicate\n"),
+            settings: UpdateSettings::default(),
+        })
+        .await;
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hold x\nfrobnicate\n");
+    // Writable by others: shown, but not changed.
+    put_policy(&file, "hold x\n");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let info = read_settings(&mut c).await;
+    assert!(!info.writable && info.note.contains("written by others"), "{info:?}");
+    let (code, _) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: UpdateSettings::default() }).await;
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(r.calls().is_empty(), "no package was touched: {}", r.calls());
+}
+
+#[tokio::test]
+async fn a_missing_policy_file_is_created_and_a_running_job_blocks_a_change() {
+    let r = rig("STEPS=20\nDELAY=0.05\n").await;
+    let file = r.dir.path().join("policy.conf");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    assert!(!info.exists && info.writable && info.managed == UpdateSettings::default());
+    let id = c.job(Operation::Apply { scope: ApplyScope::All {}, options: RunOptions::default() }).await;
+    let (code, _) =
+        c.err(Operation::SetUpdateSettings { expect_revision: info.revision.clone(), settings: UpdateSettings::default() }).await;
+    assert_eq!(code, ErrorCode::Busy);
+    c.ok(Operation::Interrupt {}).await;
+    c.finished(&id).await;
+    let want = UpdateSettings { skip: vec![SkipStage::Firmware], ..UpdateSettings::default() };
+    c.ok(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("skip-stage firmware") && text.lines().count() == 3, "{text}");
+}
+
+#[tokio::test]
+async fn package_states_say_what_is_installed_and_change_nothing() {
+    let r = rig("").await;
+    let mut c = Client::connect(&r.socket).await;
+    let names = ["libtiff6", "curl", "ghost-pkg", "removed-pkg"].map(pkg).to_vec();
+    let Reply::PackageStates { states } = c.ok(Operation::GetPackageStates { names }).await else { panic!() };
+    let got: Vec<(&str, Option<&str>)> = states.iter().map(|s| (s.package.as_str(), s.installed.as_deref())).collect();
+    assert_eq!(
+        got,
+        [("libtiff6", Some("4.5.1+git230720-1ubuntu2")), ("curl", Some("8.5.0-2ubuntu10")), ("ghost-pkg", None), ("removed-pkg", None)],
+        "in the order asked; a package that is unknown, or only has its configuration left, is not installed"
+    );
+    assert!(!r.calls().contains("apt-mark"), "a read touches nothing: {}", r.calls());
+    // Asking about nothing, or about too many, is refused when the request is read.
+    assert!(Operation::GetPackageStates { names: vec![] }.check_limits().is_err());
+    assert!(Operation::GetPackageStates { names: vec![pkg("curl"); 257] }.check_limits().is_err());
+}
+
+#[tokio::test]
+async fn an_update_run_cannot_start_while_a_settings_change_is_between_its_package_marks() {
+    let r = rig("MARK_DELAY=1\n").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6")], ..UpdateSettings::default() };
+    let socket = r.socket.clone();
+    let writer = tokio::spawn(async move {
+        let mut w = Client::connect(&socket).await;
+        w.ok(Operation::SetUpdateSettings { expect_revision: info.revision, settings: want }).await;
+    });
+    // Wait until the first package mark has been made, then ask for an update run.
+    for _ in 0..100 {
+        if r.calls().contains("apt-mark hold libtiff6") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (code, msg) = c.err(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+    assert_eq!(code, ErrorCode::Busy, "{msg}");
+    assert!(msg.contains("update settings"), "{msg}");
+    writer.await.unwrap();
+}
+
+/// Two settings changes never overlap, and the "in progress" mark clears whichever way the first one ends, so the next one
+/// is accepted (here: after a normal finish and after one refused at the revision check).
+#[tokio::test]
+async fn a_second_settings_change_is_refused_while_one_runs_and_accepted_when_it_has_ended() {
+    let r = rig("MARK_DELAY=1\n").await;
+    let file = r.dir.path().join("policy.conf");
+    put_policy(&file, "hold x\n");
+    let mut c = Client::connect(&r.socket).await;
+    let info = read_settings(&mut c).await;
+    let want = UpdateSettings { locks: vec![lock_of("libtiff6")], ..UpdateSettings::default() };
+    let socket = r.socket.clone();
+    let rev = info.revision.clone();
+    let first = tokio::spawn(async move {
+        let mut w = Client::connect(&socket).await;
+        w.ok(Operation::SetUpdateSettings { expect_revision: rev, settings: want }).await
+    });
+    for _ in 0..100 {
+        if r.calls().contains("apt-mark hold libtiff6") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (code, msg) =
+        c.err(Operation::SetUpdateSettings { expect_revision: info.revision.clone(), settings: UpdateSettings::default() }).await;
+    assert_eq!(code, ErrorCode::Busy, "{msg}");
+    assert!(msg.contains("in progress"), "{msg}");
+    let Reply::UpdateSettings { info: after } = first.await.unwrap() else { panic!() };
+    // The stale revision is refused (Stale, not Busy), and the next change with the right revision still goes through.
+    let (code, _) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: UpdateSettings::default() }).await;
+    assert_eq!(code, ErrorCode::Stale);
+    c.ok(Operation::SetUpdateSettings { expect_revision: after.revision, settings: UpdateSettings::default() }).await;
 }

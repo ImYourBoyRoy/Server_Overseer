@@ -6,11 +6,12 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ConnectionPanel from './ConnectionPanel.svelte';
   import { viewFor } from './daemon.svelte.ts';
-  import { attention, busyReport, type BusyItem, type BusyReport, DEFAULT_RULES, shutsVmsDown, fullestDisk, autoUpdateState, groupPorts, levelOf, restartNeeded, verdictOf, type TabId } from './derive.ts';
+  import { accountRemoval, attention, busyReport, type BusyItem, type BusyReport, DEFAULT_RULES, shutsVmsDown, fullestDisk, autoUpdateState, groupPorts, levelOf, restartNeeded, type TabId } from './derive.ts';
   import OverviewTab from './OverviewTab.svelte';
   import PortsPanel from './PortsPanel.svelte';
   import { getPref, setPref } from './prefs.ts';
   import RunningPanel from './RunningPanel.svelte';
+  import SchedulesTab from './SchedulesTab.svelte';
   import ServicesPanel from './ServicesPanel.svelte';
   import StatusPill from './StatusPill.svelte';
   import SudoDialog from './SudoDialog.svelte';
@@ -63,7 +64,7 @@
   const failed = $derived(status?.services.filter((s) => s.active === 'failed').length ?? 0);
   const netPorts = $derived(status ? groupPorts(status.ports).filter((r) => r.scope === 'network').length : 0);
   const workloads = $derived((status?.containers.length ?? 0) + (status?.vms.length ?? 0));
-  const verdict = $derived(managed ? (view.verdict?.doc.restart ?? null) : verdictOf(status));
+  const verdict = $derived(managed ? (view.verdict?.doc.restart ?? null) : null);
   const restartAction = $derived(verdict?.action ?? (restartNeeded(status) ? 'reboot' : 'none'));
   const autoOn = $derived(status ? autoUpdateState([...status.services, ...status.timers]).on : false);
   const updateTotal = $derived(status?.updates.length ?? 0);
@@ -125,6 +126,7 @@
       list.push({ id: 'network', label: 'Network', badge: String(netPorts), tone: 'muted' });
       if (workloads) list.push({ id: 'running', label: 'Running', badge: String(workloads), tone: 'muted' });
       if (!host.local) list.push({ id: 'rules', label: 'Rules', badge: view.policy?.problems.length ? '!' : view.policy ? String(view.policy.policy.before_reboot.length + view.policy.policy.after_reboot.length || '') : undefined, tone: view.policy?.problems.length ? 'down' : 'muted' });
+      list.push({ id: 'schedules', label: 'Schedules', badge: 'preview', tone: 'muted' });
     }
     if (!host.local) list.push({ id: 'connection', label: 'Connection', badge: status && !status.ok ? '!' : undefined, tone: 'down' });
     if (managed) list.push({ id: 'activity', label: 'Activity', badge: view.status?.running ? 'running' : undefined, tone: 'info' });
@@ -140,6 +142,8 @@
   // ---- removing the daemon, and forgetting a server added here ----
   let uninstallOpen = $state(false);
   let purge = $state(false);
+  let removeAccount = $state(false);
+  const removal = $derived(accountRemoval(view.status?.account));
   let removeOpen = $state(false);
   let removeError = $state('');
 
@@ -201,25 +205,25 @@
   }
 </script>
 
-<article class="detail">
-  <header class="head">
-    <div class="title">
-      <h2>{host.name}</h2>
-      <p class="sub">
+<article class="host-detail">
+  <header class="host-head">
+    <div>
+      <h2 class="host-h2">{host.name}</h2>
+      <p class="host-sub">
         {host.role || 'server'}{host.local ? '' : ` · ${host.user}@${host.addresses.find((a) => a.enabled)?.addr ?? host.addresses[0]?.addr ?? ''}`}
-        <span class="tag">{host.source === 'app' ? 'added here' : host.source === 'inventory' ? 'Server_Manager inventory' : 'this device'}</span>
+        <span class="badge badge-sq fw-regular">{host.source === 'app' ? 'added here' : host.source === 'inventory' ? 'Server_Manager inventory' : 'this device'}</span>
       </p>
     </div>
-    <div class="actions">
+    <div class="flex-row">
       <StatusPill {level} />
       <button class="btn" onclick={onrefresh} disabled={busy}>{busy ? 'Checking…' : 'Refresh'}</button>
     </div>
   </header>
 
   {#if view.notice}
-    <p class="notice {view.notice.kind}" role={view.notice.kind === 'error' ? 'alert' : 'status'}>
+    <p class="banner host-notice tone-{view.notice.kind}" role={view.notice.kind === 'error' ? 'alert' : 'status'}>
       {view.notice.text}
-      {#if view.notice.kind === 'info' && managed && current !== 'activity'}<button class="link" onclick={() => select('activity')}>View activity</button>{/if}
+      {#if view.notice.kind === 'info' && managed && current !== 'activity'}<button class="host-link" onclick={() => select('activity')}>View activity</button>{/if}
     </p>
   {/if}
 
@@ -244,6 +248,8 @@
       <RunningPanel containers={status.containers} vms={status.vms} addresses={host.addresses.filter((a) => a.enabled).map((a) => a.addr)} />
     {:else if current === 'rules' && status?.ok}
       <RulesTab {host} {status} {view} localRules={rules} localSaved={rulesSaved} onlocalsaved={(r, saved) => { rules = r; rulesSaved = saved; }} {oninstall} />
+    {:else if current === 'schedules' && status?.ok}
+      <SchedulesTab {host} {view} />
     {:else if current === 'connection'}
       <ConnectionPanel {host} {status} {now} {onchanged} onremove={host.removable ? () => (removeOpen = true) : undefined} />
     {:else if current === 'activity'}
@@ -268,105 +274,22 @@
   {#if pending}
     <p><b>{VERB[pending.action]}</b> <code>{pending.unit}</code> on <b>{host.name}</b>.</p>
     <p>{EFFECT[pending.action]}</p>
-    {#if pendingWarning}<p class="warnnote">{pendingWarning.text}</p>{/if}
+    {#if pendingWarning}<p class="banner tone-warn">{pendingWarning.text}</p>{/if}
   {/if}
 </ConfirmDialog>
 
 <ConfirmDialog open={removeOpen} title="Remove {host.name} from Overseer?" confirmLabel="Remove" danger onconfirm={removeServer} oncancel={() => (removeOpen = false)}>
   <p>The app forgets this server. <b>Nothing changes on the server</b>: if the daemon is installed there, it stays installed. Uninstall it first if you want it gone.</p>
-  {#if removeError}<p class="warnnote">{removeError}</p>{/if}
+  {#if removeError}<p class="banner tone-warn">{removeError}</p>{/if}
 </ConfirmDialog>
 
-<SudoDialog open={uninstallOpen} hostId={host.id} title="Uninstall the daemon from {host.name}" runLabel="Uninstall" run={(pw) => uninstallDaemon(host.id, purge, pw)} ondone={() => { uninstallOpen = false; void view.refreshAll(); onrefresh(); }} oncancel={() => (uninstallOpen = false)}>
+<SudoDialog open={uninstallOpen} hostId={host.id} title="Uninstall the daemon from {host.name}" runLabel="Uninstall" run={(pw) => uninstallDaemon(host.id, purge || removeAccount, removeAccount && removal.offer, pw)} ondone={() => { uninstallOpen = false; removeAccount = false; void view.refreshAll(); onrefresh(); }} oncancel={() => (uninstallOpen = false)}>
   <p>Stops and removes the Overseer daemon and its programs from <b>{host.name}</b>. It does not touch update-clean or its policy.</p>
-  <label class="check"><input type="checkbox" bind:checked={purge} /> Also delete the job history, audit log and the overseer account</label>
+  <label class="host-check"><input type="checkbox" bind:checked={purge} disabled={removeAccount} /> Also delete the job history and audit log</label>
+  {#if removal.offer}
+    <label class="host-check"><input type="checkbox" bind:checked={removeAccount} /> {removal.sentence} <span class="muted">(also deletes the history and audit log)</span></label>
+    <p class="muted">The host removes them only if nothing else uses the account or group: no running process, file, service, schedule or other user. If something does, they are kept and the log says why.</p>
+  {:else if view.status?.account}
+    <p class="muted">The account stays: {removal.why}</p>
+  {/if}
 </SudoDialog>
-
-<style>
-  .detail {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-height: 0;
-  }
-  .head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-    flex-wrap: wrap;
-    padding: 1rem 1.4rem 0.7rem;
-  }
-  h2 {
-    margin: 0;
-    font-size: 1.4rem;
-  }
-  .sub {
-    margin: 0.2rem 0 0;
-    color: var(--muted);
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    align-items: center;
-    font-size: 0.9rem;
-  }
-  .tag {
-    font-size: 0.75rem;
-    padding: 0.05em 0.5em;
-    border-radius: 6px;
-    background: var(--surface-2);
-    color: var(--muted);
-  }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-  }
-  .btn {
-    padding: 0.4rem 0.9rem;
-    border-radius: 8px;
-    border: 1px solid var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: progress;
-  }
-  .notice {
-    margin: 0 1.4rem 0.6rem;
-    padding: 0.5rem 0.8rem;
-    border-radius: 8px;
-  }
-  .notice.info {
-    background: var(--updates-bg);
-    color: var(--updates);
-  }
-  .notice.error {
-    background: var(--down-bg);
-    color: var(--down);
-  }
-  .link {
-    border: 0;
-    background: none;
-    color: inherit;
-    text-decoration: underline;
-    cursor: pointer;
-    margin-left: 0.6rem;
-    font: inherit;
-    font-weight: 600;
-  }
-  .check {
-    display: block;
-    margin: 0.5rem 0;
-    font-size: 0.9rem;
-  }
-  .warnnote {
-    color: var(--restart);
-    background: var(--restart-bg);
-    padding: 0.5rem 0.7rem;
-    border-radius: 8px;
-  }
-</style>

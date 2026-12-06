@@ -1,0 +1,46 @@
+/* The only stylesheet the app imports (from main.ts). Order matters: tokens and themes first, then element base and
+   shared classes, then the shell, then components and views, then single-purpose utilities last. */
+@import './tokens.css';
+@import './themes/dark.css';
+@import './base.css';
+@import './buttons.css';
+@import './forms.css';
+@import './dialog.css';
+@import './tables.css';
+@import './ui.css';
+@import './layout.css';
+/* components/ and views/ are appended below by area */
+@import './components/add-server.css';
+@import './components/agents.css';
+@import './components/busy-card.css';
+@import './components/busy-rules-form.css';
+@import './components/confirm.css';
+@import './components/copy-settings.css';
+@import './components/host-card.css';
+@import './components/panel.css';
+@import './components/run-panel.css';
+@import './components/schedule-preview.css';
+@import './components/setup-checklist.css';
+@import './components/spark.css';
+@import './components/status-pill.css';
+@import './components/sudo.css';
+@import './components/tabs.css';
+@import './components/task-row.css';
+@import './components/trust.css';
+@import './components/unit.css';
+@import './components/update-settings.css';
+@import './views/accounts.css';
+@import './views/activity-log.css';
+@import './views/activity-tab.css';
+@import './views/connection.css';
+@import './views/fleet.css';
+@import './views/fleet-overview.css';
+@import './views/host.css';
+@import './views/overview.css';
+@import './views/ports.css';
+@import './views/rules.css';
+@import './views/running.css';
+@import './views/schedules.css';
+@import './views/services.css';
+@import './views/updates.css';
+@import './utilities.css';

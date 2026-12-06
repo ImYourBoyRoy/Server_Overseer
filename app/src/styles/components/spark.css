@@ -1,0 +1,17 @@
+/* Spark.svelte: a trend line in the tone's color. */
+.spark {
+  display: block;
+  width: 100%;
+  height: 1.5rem;
+  margin-top: 0.15rem;
+  color: var(--tone, var(--ok));
+  overflow: visible;
+}
+.spark-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}

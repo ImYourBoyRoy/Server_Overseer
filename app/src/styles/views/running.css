@@ -1,0 +1,106 @@
+/* RunningPanel.svelte: styles (class prefix `running-`). */
+.running-run {
+  display: flex;
+  flex-direction: column;
+  gap: 1.3rem;
+}
+.running-summary {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.4rem;
+  color: var(--muted);
+}
+.running-summary b {
+  color: var(--text);
+}
+.running-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.6rem;
+}
+.running-search {
+  min-width: 11rem;
+  padding: 0.3rem 0.65rem;
+  background: var(--surface);
+  font-size: var(--fs-md);
+}
+.running-vms {
+  margin-top: 0.6rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem;
+}
+.running-vm {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.running-sym {
+  font-size: var(--fs-xs);
+  margin-right: 0.45rem;
+  color: var(--tone, var(--loading));
+}
+.running-vm .running-sym {
+  margin-right: 0;
+}
+.running-containers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.running-c {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.2fr) minmax(0, 1.4fr);
+  gap: 0.5rem 1rem;
+  align-items: center;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.running-c.tone-unhealthy {
+  border-color: var(--down);
+}
+.running-c p {
+  margin: 0;
+}
+.running-name {
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.running-image {
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.running-status {
+  font-size: var(--fs-sm);
+}
+.running-ports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  font-size: var(--fs-sm);
+}
+@media (max-width: 760px) {
+  .running-c {
+    grid-template-columns: 1fr;
+  }
+}
+.running-note {
+  font-size: var(--fs-sm);
+  margin: 0.4rem 0 0;
+}
+.running-state {
+  margin-left: auto;
+  font-size: var(--fs-sm);
+}
+.running-badge {
+  padding: 0.1em 0.55em;
+}

@@ -7,6 +7,8 @@
   import { recordSample } from './lib/trends.ts';
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
+  import CopySettingsDialog from './lib/CopySettingsDialog.svelte';
+  import { copyDialog } from './lib/copydialog.svelte.ts';
   import FleetDashboard from './lib/FleetDashboard.svelte';
   import HostCard from './lib/HostCard.svelte';
   import HostDetail from './lib/HostDetail.svelte';
@@ -48,7 +50,7 @@
   const newest = $derived(Math.max(0, ...Object.values(statuses).map((s) => s.checked_at)));
 
   function failed(id: string, message: string): HostStatus {
-    return { id, ok: false, error: message, error_kind: 'other', via: null, tests: [], facts: null, updates: [], services: [], timers: [], ports: [], containers: [], vms: [], own_addresses: [], disks: [], procs: [], busy_cpu: [], sessions: [], restart: null, plan: null, checked_at: Math.round(Date.now() / 1000) };
+    return { id, ok: false, error: message, error_kind: 'other', via: null, tests: [], facts: null, updates: [], services: [], timers: [], ports: [], containers: [], vms: [], own_addresses: [], disks: [], procs: [], busy_cpu: [], sessions: [], checked_at: Math.round(Date.now() / 1000) };
   }
 
   /** The status check for one host by id, for pages that wait on a server (a restart, a shutdown). */
@@ -146,56 +148,56 @@
   });
 </script>
 
-<div class="shell">
-  <header class="bar">
-    <div class="brand">
-      <h1>Server Overseer</h1>
+<div class="app-shell">
+  <header class="app-bar">
+    <div class="app-brand">
+      <h1 class="app-h1">Server Overseer</h1>
     </div>
-    <div class="summary" role="group" aria-label="Filter hosts by state" aria-live="polite">
+    <div class="app-summary" role="group" aria-label="Filter hosts by state" aria-live="polite">
       {#if fleet}
-        <span class="total"><b>{summary.total}</b> {summary.total === 1 ? 'host' : 'hosts'}</span>
-        {#if summary.down}<button class="s down" aria-pressed={filter === 'down'} onclick={() => toggle('down')}><b>{summary.down}</b> unreachable</button>{/if}
-        {#if summary.restart}<button class="s restart" aria-pressed={filter === 'restart'} onclick={() => toggle('restart')}><b>{summary.restart}</b> need a restart</button>{/if}
-        {#if summary.updates}<button class="s updates" aria-pressed={filter === 'updates'} onclick={() => toggle('updates')}><b>{summary.updates}</b> with updates</button>{/if}
-        {#if summary.ok}<button class="s ok" aria-pressed={filter === 'ok'} onclick={() => toggle('ok')}><b>{summary.ok}</b> up to date</button>{/if}
-        {#if agents.pending.length}<button class="s restart" onclick={() => (mode = 'fleet')}><b>{agents.pending.length}</b> agent request{agents.pending.length === 1 ? '' : 's'} waiting</button>{/if}
-        {#if summary.pending}<span class="s pending"><b>{summary.pending}</b> checking</span>{/if}
-        {#if filter}<button class="clear" onclick={() => (filter = null)}>Show all</button>{/if}
+        <span><b>{summary.total}</b> {summary.total === 1 ? 'host' : 'hosts'}</span>
+        {#if summary.down}<button class="app-s tone-down" aria-pressed={filter === 'down'} onclick={() => toggle('down')}><b>{summary.down}</b> unreachable</button>{/if}
+        {#if summary.restart}<button class="app-s tone-restart" aria-pressed={filter === 'restart'} onclick={() => toggle('restart')}><b>{summary.restart}</b> need a restart</button>{/if}
+        {#if summary.updates}<button class="app-s tone-updates" aria-pressed={filter === 'updates'} onclick={() => toggle('updates')}><b>{summary.updates}</b> with updates</button>{/if}
+        {#if summary.ok}<button class="app-s tone-ok" aria-pressed={filter === 'ok'} onclick={() => toggle('ok')}><b>{summary.ok}</b> up to date</button>{/if}
+        {#if agents.pending.length}<button class="app-s tone-restart" onclick={() => (mode = 'fleet')}><b>{agents.pending.length}</b> agent request{agents.pending.length === 1 ? '' : 's'} waiting</button>{/if}
+        {#if summary.pending}<span class="app-s"><b>{summary.pending}</b> checking</span>{/if}
+        {#if filter}<button class="btn-link app-clear" onclick={() => (filter = null)}>Show all</button>{/if}
       {/if}
     </div>
-    <div class="right">
-      {#if newest}<span class="when">Checked {ago(newest, now)}</span>{/if}
-      <button class="btn secondary" onclick={() => (dialog = { kind: 'add' })} disabled={!fleet}>Add server</button>
+    <div class="app-right">
+      {#if newest}<span class="app-when">Checked {ago(newest, now)}</span>{/if}
+      <button class="btn btn-secondary" onclick={() => (dialog = { kind: 'add' })} disabled={!fleet}>Add server</button>
       <button class="btn" onclick={refreshAll} disabled={anyBusy || !fleet}>{anyBusy ? 'Checking…' : 'Refresh all'}</button>
     </div>
   </header>
 
   {#if fatal}
-    <main class="center"><p class="fatal" role="alert">{fatal}</p></main>
+    <main class="app-center"><p class="banner tone-down app-fatal" role="alert">{fatal}</p></main>
   {:else if !fleet}
-    <main class="center"><p class="muted">Loading the host list…</p></main>
+    <main class="app-center"><p class="muted">Loading the host list…</p></main>
   {:else}
-    {#if fleet.warning}<p class="warn" role="status">{fleet.warning}</p>{/if}
-    <div class="body">
-      <nav class="list" aria-label="Servers">
-        <div class="views" role="group" aria-label="Views">
-          <button class="view" class:on={mode === 'fleet'} aria-pressed={mode === 'fleet'} onclick={() => (mode = 'fleet')}><span aria-hidden="true">▦</span> Fleet overview</button>
-          <button class="view" class:on={mode === 'accounts'} aria-pressed={mode === 'accounts'} onclick={() => (mode = 'accounts')}><span aria-hidden="true">⚿</span> Accounts</button>
+    {#if fleet.warning}<p class="banner tone-warn app-notice" role="status">{fleet.warning}</p>{/if}
+    <div class="app-body">
+      <nav class="app-list" aria-label="Servers">
+        <div class="app-views" role="group" aria-label="Views">
+          <button class="app-view" class:is-on={mode === 'fleet'} aria-pressed={mode === 'fleet'} onclick={() => (mode = 'fleet')}><span aria-hidden="true">▦</span> Fleet overview</button>
+          <button class="app-view" class:is-on={mode === 'accounts'} aria-pressed={mode === 'accounts'} onclick={() => (mode = 'accounts')}><span aria-hidden="true">⚿</span> Accounts</button>
         </div>
         {#each shown as host (host.id)}
           <HostCard {host} status={statuses[host.id]} busy={!!busy[host.id]} selected={mode === 'host' && host.id === selected} onselect={pickHost} />
         {:else}
-          <p class="muted none">No host is in that state right now.</p>
+          <p class="muted app-none">No host is in that state right now.</p>
         {/each}
         {#if noServers}
-          <div class="first">
+          <div class="dashed app-first">
             <p><b>No servers yet.</b> Add one to see its updates, services and ports, and to install the daemon.</p>
             <button class="btn" onclick={() => (dialog = { kind: 'add' })}>Add your first server</button>
           </div>
         {/if}
-        <p class="src muted" title={fleet.inventory_path ?? ''}>Listed from {sourceName}.</p>
+        <p class="muted app-src" title={fleet.inventory_path ?? ''}>Listed from {sourceName}.</p>
       </nav>
-      <main class="pane">
+      <main class="app-pane">
         {#if mode === 'fleet'}
           <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} onadd={() => (dialog = { kind: 'add' })} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
@@ -210,216 +212,13 @@
   {/if}
 </div>
 
-{#if dialog}
-  <AddServerDialog existingId={dialog.kind === 'install' ? dialog.id : null} knownEngine={dialog.kind === 'install' ? (statuses[dialog.id]?.facts?.update_clean ?? '') : ''} {knownAddresses} onclose={dialogClosed} />
+{#if copyDialog.request}
+  {#key copyDialog.request}
+    <CopySettingsDialog request={copyDialog.request} {hosts} {statuses} onprobe={probeById} onclose={() => copyDialog.close()} />
+  {/key}
 {/if}
 
-<style>
-  .shell {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    gap: 1.2rem;
-    flex-wrap: wrap;
-    padding: 0.7rem 1.1rem;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-  }
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 0.6rem;
-  }
-  h1 {
-    margin: 0;
-    font-size: 1.15rem;
-  }
-  .summary {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem 1rem;
-    font-size: 0.88rem;
-    color: var(--muted);
-  }
-  .summary {
-    align-items: center;
-  }
-  .summary b {
-    color: var(--text);
-  }
-  .s {
-    font: inherit;
-    font-size: 0.86rem;
-    color: var(--muted);
-    background: none;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    padding: 0.1rem 0.6rem;
-  }
-  button.s {
-    cursor: pointer;
-  }
-  button.s:hover {
-    border-color: var(--border);
-  }
-  button.s[aria-pressed='true'] {
-    border-color: var(--accent);
-    background: var(--surface-2);
-  }
-  .clear {
-    background: none;
-    border: 0;
-    color: var(--accent);
-    font: inherit;
-    font-size: 0.84rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .views {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    padding-bottom: 0.6rem;
-    margin-bottom: 0.2rem;
-    border-bottom: 1px solid var(--border);
-  }
-  .view {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    width: 100%;
-    text-align: left;
-    padding: 0.5rem 0.75rem;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    background: none;
-    color: var(--text);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .view:hover {
-    background: var(--surface-2);
-  }
-  .view.on {
-    background: var(--surface-2);
-    border-color: var(--accent);
-  }
-  .none {
-    font-size: 0.88rem;
-    padding: 0.5rem;
-  }
-  .first {
-    padding: 0.9rem;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius);
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    font-size: 0.9rem;
-  }
-  .first p {
-    margin: 0;
-  }
-  .s.restart b {
-    color: var(--restart);
-  }
-  .s.updates b {
-    color: var(--updates);
-  }
-  .s.down b {
-    color: var(--down);
-  }
-  .s.ok b {
-    color: var(--ok);
-  }
-  .right {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-  }
-  .when {
-    font-size: 0.85rem;
-    color: var(--muted);
-  }
-  .btn {
-    padding: 0.4rem 0.9rem;
-    border-radius: 8px;
-    border: 1px solid var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .btn.secondary {
-    background: transparent;
-    color: var(--text);
-    border-color: var(--border);
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: progress;
-  }
-  .body {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(280px, 340px) 1fr;
-  }
-  .list {
-    overflow-y: auto;
-    padding: 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    border-right: 1px solid var(--border);
-  }
-  .pane {
-    overflow: hidden;
-    min-height: 0;
-  }
-  .center {
-    flex: 1;
-    display: grid;
-    place-items: center;
-    padding: 2rem;
-  }
-  .fatal {
-    max-width: 38rem;
-    color: var(--down);
-    background: var(--down-bg);
-    padding: 1rem 1.2rem;
-    border-radius: var(--radius);
-  }
-  .warn {
-    margin: 0;
-    padding: 0.5rem 1.1rem;
-    background: var(--restart-bg);
-    color: var(--restart);
-    font-size: 0.88rem;
-  }
-  .muted {
-    color: var(--muted);
-  }
-  .src {
-    font-size: 0.78rem;
-    margin: 0.4rem 0 0;
-    word-break: break-all;
-  }
-  @media (max-width: 760px) {
-    .body {
-      grid-template-columns: 1fr;
-      grid-template-rows: auto 1fr;
-    }
-    .list {
-      border-right: none;
-      border-bottom: 1px solid var(--border);
-      max-height: 40vh;
-    }
-  }
-</style>
+{#if dialog}
+  {@const d = dialog}
+  <AddServerDialog existingId={dialog.kind === 'install' ? dialog.id : null} knownUser={d.kind === 'install' ? (hosts.find((h) => h.id === d.id)?.user ?? '') : ''} {knownAddresses} onclose={dialogClosed} />
+{/if}

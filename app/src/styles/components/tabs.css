@@ -1,0 +1,41 @@
+/* Tabs.svelte: styles (class prefix `tabs-`). */
+.tabs-bar {
+  display: flex;
+  gap: 0.15rem;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+}
+.tabs-tab {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 0.6rem 0.55rem;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  border-bottom: 3px solid transparent;
+  white-space: nowrap;
+  margin-bottom: -1px;
+}
+.tabs-tab:hover {
+  color: var(--text);
+}
+.tabs-tab.tabs-on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.tabs-badge {
+  margin-left: 0.35rem;
+  font-weight: var(--fw-medium);
+}
+.tabs-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
+  padding: 1.1rem 1.4rem 1.6rem;
+}
+.tabs-body:focus-visible {
+  outline-offset: -2px;
+}

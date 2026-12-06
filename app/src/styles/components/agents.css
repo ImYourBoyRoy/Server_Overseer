@@ -1,0 +1,116 @@
+/* AgentsPanel.svelte: styles (class prefix `agents-`). */
+.agents-head {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  font-weight: 400;
+  font-size: inherit;
+}
+.agents-head .eyebrow {
+  margin: 0;
+}
+.agents-p {
+  margin: 0.3rem 0;
+}
+.agents-waiting {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.agents-waiting li {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--restart);
+  border-radius: var(--radius);
+  background: var(--restart-bg);
+}
+.agents-what {
+  min-width: 0;
+}
+.agents-line {
+  margin: 0;
+}
+.agents-reason {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+.agents-reason q {
+  font-style: italic;
+}
+.agents-tag {
+  background: var(--surface);
+}
+.agents-btns {
+  display: flex;
+  gap: 0.5rem;
+  flex: none;
+}
+.agents-details details {
+  margin-top: 0.7rem;
+}
+.agents-details details > summary {
+  cursor: pointer;
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-md);
+}
+.agents-waiting {
+  margin-top: 0.6rem !important;
+}
+.agents-table {
+  border-collapse: collapse;
+  margin-top: 0.4rem;
+  font-size: var(--fs-md);
+}
+.agents-th, .agents-td {
+  text-align: left;
+  padding: 0.3rem 1.2rem 0.3rem 0;
+}
+.agents-th {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+}
+.agents-select {
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+}
+select.agents-auto {
+  border-color: var(--restart);
+  color: var(--restart);
+}
+.agents-pre {
+  margin: 0.3rem 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  overflow-x: auto;
+}
+.agents-past {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  font-size: var(--fs-md);
+}
+.agents-past li {
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.agents-state {
+  margin-right: 0.4rem;
+}

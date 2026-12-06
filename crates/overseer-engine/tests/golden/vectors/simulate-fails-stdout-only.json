@@ -1,0 +1,84 @@
+{
+ "files": {},
+ "hostname": "testhost",
+ "hours_ago": {},
+ "kernel": "7.0.0-43-generic",
+ "name": "simulate-fails-stdout-only",
+ "options": {
+  "full": true,
+  "skip": []
+ },
+ "plan": {
+  "error": "apt-get --simulate autoremove --purge failed:\nE: boom"
+ },
+ "plan_commands": [
+  "apt-get --simulate --fix-broken install",
+  "apt-get --simulate autoremove --purge",
+  "apt-get --simulate full-upgrade"
+ ],
+ "policy": "",
+ "replies": {
+  "apt-get --simulate --fix-broken install": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-get --simulate autoremove --purge": {
+   "rc": 100,
+   "stderr": "",
+   "stdout": "E: boom\n"
+  },
+  "apt-get --simulate full-upgrade": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-get --simulate upgrade --with-new-pkgs": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "apt-mark showhold": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  },
+  "dpkg-query -W -f=${db:Status-Abbrev}\\t${binary:Package}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout": ""
+  }
+ },
+ "root": false,
+ "tools": [],
+ "verdict": {
+  "exit": 0,
+  "restart": {
+   "action": "none",
+   "blockers": [],
+   "guests_stopped_first": [],
+   "headline": "no restart needed",
+   "kernel": {
+    "newest_installed": null,
+    "reboot_needed": false,
+    "running": "7.0.0-43-generic"
+   },
+   "next_steps": [],
+   "notes": [],
+   "packages": [],
+   "reasons": [],
+   "reboot_safe": true,
+   "services": [],
+   "services_known": false,
+   "unsafe_services": []
+  }
+ },
+ "verdict_commands": [
+  "dpkg-query -W -f=${Package}\\t${db:Status-Abbrev}\\n linux-image-[0-9]*"
+ ]
+}

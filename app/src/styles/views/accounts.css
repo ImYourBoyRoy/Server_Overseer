@@ -1,0 +1,129 @@
+/* AccountsPage.svelte: styles (class prefix `acct-`). */
+.acct-page {
+  padding: 1.2rem 1.4rem 2rem;
+  overflow-y: auto;
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1.4rem;
+}
+/* Children keep their natural height; a clipped one is not squeezed to nothing in a short window. */
+.acct-page > * {
+  flex-shrink: 0;
+}
+.acct-h2 {
+  margin: 0 0 0.25rem;
+  font-size: var(--fs-xl);
+}
+.acct-lead {
+  margin: 0;
+  color: var(--muted);
+  max-width: 46rem;
+}
+.acct-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.7rem;
+}
+.acct-banner {
+  font-size: var(--fs-md);
+}
+.acct-empty {
+  padding: 1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+.acct-empty p {
+  margin: 0;
+}
+.acct-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.acct-accounts li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.acct-used {
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.acct-row-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+.acct-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.acct-trow {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1.1fr) minmax(10rem, 1.2fr) minmax(10rem, 1.2fr) auto;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.acct-trow:last-child {
+  border-bottom: 0;
+}
+.acct-trow.acct-head {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.acct-cell-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--tone);
+}
+.acct-modal {
+  width: min(30rem, 94vw);
+}
+.acct-warnline {
+  color: var(--restart);
+  font-size: var(--fs-md);
+}
+@media (max-width: 900px) {
+  .acct-accounts li {
+    grid-template-columns: 1fr auto;
+  }
+  .acct-trow {
+    grid-template-columns: 1fr 1fr;
+  }
+  .acct-trow.acct-head {
+    display: none;
+  }
+}
+.acct-sec-head .eyebrow {
+  margin: 0;
+}
+.acct-trow select {
+  width: 100%;
+  font-size: var(--fs-md);
+}
+.acct-modal .dialog-title {
+  margin-bottom: var(--sp-4);
+  font-size: var(--fs-lg);
+}

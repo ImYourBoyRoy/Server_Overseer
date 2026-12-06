@@ -1,0 +1,168 @@
+/* App.svelte: the application shell: top bar, server list, main pane. */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.app-bar {
+  display: flex;
+  align-items: center;
+  gap: 1.2rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 1.1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.app-brand {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+}
+h1.app-h1 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.app-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 1rem;
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.app-summary b {
+  color: var(--text);
+}
+.app-s {
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: 0.1rem 0.6rem;
+}
+.app-s b {
+  color: var(--tone, var(--text));
+}
+button.app-s {
+  cursor: pointer;
+}
+button.app-s:hover {
+  border-color: var(--border);
+}
+button.app-s[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.app-clear {
+  font-size: var(--fs-sm);
+}
+.app-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.app-when {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) 1fr;
+}
+.app-list {
+  overflow-y: auto;
+  position: relative;
+  padding: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  border-right: 1px solid var(--border);
+}
+.app-list > * {
+  flex-shrink: 0;
+}
+.app-views {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding-bottom: var(--sp-3);
+  margin-bottom: 0.2rem;
+  border-bottom: 1px solid var(--border);
+}
+.app-view {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.app-view:hover {
+  background: var(--surface-2);
+}
+.app-view.is-on {
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+.app-none {
+  font-size: var(--fs-md);
+  padding: 0.5rem;
+}
+.app-first {
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  font-size: var(--fs-md);
+}
+.app-first p {
+  margin: 0;
+}
+.app-src {
+  font-size: var(--fs-xs);
+  margin: var(--sp-2) 0 0;
+  word-break: break-all;
+}
+.app-pane {
+  overflow: hidden;
+  min-height: 0;
+}
+.app-center {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-7);
+}
+.app-fatal {
+  max-width: 38rem;
+  padding: 1rem 1.2rem;
+  border-radius: var(--radius);
+}
+.app-notice {
+  padding: 0.5rem 1.1rem;
+  border-radius: 0;
+  font-size: var(--fs-md);
+}
+@media (max-width: 760px) {
+  .app-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .app-list {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    max-height: 40vh;
+  }
+}
