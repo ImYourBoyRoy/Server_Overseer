@@ -117,7 +117,7 @@ Not verified, and why:
 - The installed daemon on the lab host is an older build; this change is not deployed anywhere.
 - The `--policy` flag and the engine inside `overseer-exec` have run only in tests, not as the installed service.
 
-## E2 status (2026-12-03): built, verified against a recording stand-in; never run on a real host
+## E2 status (2026-12-03): built, verified against a recording stand-in; run once on a real host (a lab host, 2026-12-08)
 
 `overseer-exec`'s `Apply` (scope all) now runs the update inside the daemon's executor, in `overseer-engine::apply`. It
 no longer starts the host's `update-clean`, so a host with the 2.x script (the `HOME: unbound variable` failure) or no
@@ -178,7 +178,8 @@ Deliberate differences from the reference:
 
 Not verified:
 
-- **Nothing was applied on a real host or a disposable guest.** The real behaviour of apt, dpkg, snap and fwupd, a held
+- **Real-host evidence (2026-12-08, one lab host, owner-authorised):** an apply interrupted during the index refresh ended `interrupted` (exit 130) and left dpkg clean; a full apply of 38 package changes (kernel, Docker CE, tailscale) finished exit 0 in 88 s, and a second plan said nothing to do. Details in the private record `docs/rollouts/` (a dated folder). **Everything else below is still unproven on a real host:** one host and one run only; no disposable guest was used.
+- **Before that run nothing had been applied on a real host or a disposable guest.** The real behaviour of apt, dpkg, snap and fwupd, a held
   package lock, a long upgrade, and `needrestart` after a real upgrade is covered only by recorded and faked output.
   A rehearsal on a disposable guest needs the owner's explicit say-so.
 - `SystemHost::exec` and the inhibitor were tested with local stand-in programs, not with `systemd-inhibit` on a real
@@ -188,7 +189,9 @@ Not verified:
 - The interplay with the old tool's lock while a scheduled `update-clean` is mid-run.
 - Fleet policy fields that the 75 scenarios do not exercise.
 
-## E3 status (2026-12-04): built against fakes; never run on a real host
+## E3 status (2026-12-04): built against fakes; run once on a real host (a lab host, 2026-12-08)
+
+**Real-host run (a lab host, 2026-12-08, owner-authorised):** a restart of four low-impact units (`fwupd`, `polkit`, `udisks2`, `upower`) through `RestartServices` ended `ok` with every service active before and after; then `Reboot` with a fresh verdict (snapshot, second blocker check with no blocker, `systemctl reboot`) took the host down for about 3.5 minutes and it came back on the new kernel with the daemon, `smbd`, `docker`, `tailscaled` and `ssh` active, the reboot-required flag cleared and the verdict `none`. **Still unproven on a real host:** `graceful` stops of Docker containers or libvirt guests (none existed), a refused reboot (a real blocker), the SIGTERM step after SIGINT for a hung step (SIGINT was enough in every real case), a `require-service` re-check after a restart, and any host but that one.
 
 `RestartServices` and `Reboot` run in the executor (`crates/overseer-exec/src/ops/restart.rs`); `require_engine` is deleted and nothing
 starts the host's script for them. The reboot job is: snapshot, before-tasks, **second blocker check**, the policy's `graceful` stops,

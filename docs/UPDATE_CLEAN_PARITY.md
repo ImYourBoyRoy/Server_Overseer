@@ -113,7 +113,7 @@ dashboard (display, last run, refresh, policy view); **D3** fleet-policy editor;
 
 ## 2. Scope for E3 (native `RestartServices` and `Reboot`)
 
-> **E3 status (2026-12-04): built against fakes, never run on a real host.** The "Rust today" cells in section 1 and the lists
+> **E3 status (2026-12-04): built against fakes; run once on a lab host (2026-12-08, see `docs/ENGINE_PORT.md`).** The "Rust today" cells in section 1 and the lists
 > below describe the state before E3 and are kept as the record of what was replaced; the new state is in "E3 defaults taken,
 > owner may change" below and in `crates/overseer-exec/src/ops/restart.rs`.
 

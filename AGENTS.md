@@ -8,9 +8,9 @@ request) win over this file.
 
 Server Overseer is a **Rust successor** to the `update-clean` host-update tool: an on-demand CLI,
 a per-host daemon, a fleet manager, an MCP server and native apps (no web service). **Status (2026-12-04):
-daemon, CLI and a Linux desktop app are built and tested; nothing risky has run on a real fleet and the daemon
-is installed on one host.** The Rust engine does plan, verdict, the update run, service restarts and the reboot (E3 built 2026-12-04 against
-fakes only); nothing in the executor, the daemon or the app's probe starts or looks for the host's `update-clean` any more (E4, 2026-12-06; only the shared file names remain, see `docs/ENGINE_PORT.md`). Schedules: only the preview exists (SCH-1, 2026-12-06: `crates/overseer-schedule`, `ScheduleDryRun`, `overseer schedule preview`, the app's preview-only Schedules tab; `docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); not built: saving or firing a schedule and a schedule builder that replicates between servers,
+daemon, CLI and a Linux desktop app are built and tested; nothing has run on a fleet: the update run, a service restart and a reboot ran once on one real host (a lab host, 2026-12-08), and the daemon
+is installed on one host (that same host).** The Rust engine does plan, verdict, the update run, service restarts and the reboot (E3 built 2026-12-04 against
+fakes, run once on a lab host 2026-12-08); nothing in the executor, the daemon or the app's probe starts or looks for the host's `update-clean` any more (E4, 2026-12-06; only the shared file names remain, see `docs/ENGINE_PORT.md`). Schedules: only the preview exists (SCH-1, 2026-12-06: `crates/overseer-schedule`, `ScheduleDryRun`, `overseer schedule preview`, the app's preview-only Schedules tab; `docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); not built: saving or firing a schedule and a schedule builder that replicates between servers,
 signed device commands, rings, other platforms. What exists:
 
 - `docs/DESIGN.md`: the design (read first), with the owner's decisions and open questions.
