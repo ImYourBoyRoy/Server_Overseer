@@ -476,7 +476,9 @@ fn overseer_stdin(r: &Rig, args: &[&str], input: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    // The CLI may refuse an oversize input and exit before reading all of it; a broken pipe there is the expected
+    // outcome, and the assertions below look at what it printed.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     child.wait_with_output().unwrap()
 }
 
