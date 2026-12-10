@@ -188,7 +188,7 @@ async fn daemon_call(state: tauri::State<'_, Daemons>, id: String, op: Operation
     state.call(&id, op).await
 }
 
-/// Which of these units the executor will refuse to control (blocked) or wants a warning for (warn). It is the
+/// Which of these units the executor will refuse to control (blocked or guarded) or wants a warning for (warn). It is the
 /// same table the executor enforces, so the window never offers a button the daemon would refuse.
 #[tauri::command]
 fn service_protection(units: Vec<String>) -> HashMap<String, Protection> {
@@ -529,4 +529,22 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Server Overseer");
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::service_protection;
+    use overseer_proto::ProtectionLevel;
+
+    /// The daemonless probe list reads the same table the executor enforces (`overseer_proto::protection`), so what it
+    /// shows as protected, careful or free cannot differ from the daemon's answer.
+    #[test]
+    fn the_probe_list_reads_the_shared_table() {
+        let got = service_protection(vec!["ssh.service".into(), "docker.service".into(), "cups.service".into(), "ufw.service".into()]);
+        assert_eq!(got.get("ssh.service").map(|p| p.level), Some(ProtectionLevel::Blocked));
+        assert_eq!(got.get("ufw.service").map(|p| p.level), Some(ProtectionLevel::Blocked));
+        assert_eq!(got.get("docker.service").map(|p| p.level), Some(ProtectionLevel::Warn));
+        assert!(!got.contains_key("cups.service"), "an ordinary unit has no note");
+        assert!(got["ssh.service"].text.contains("lock you out"));
+    }
 }

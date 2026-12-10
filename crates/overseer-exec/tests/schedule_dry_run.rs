@@ -15,6 +15,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 const APT: &str = include_str!("fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("fixtures/fake-dpkg.sh");
+const JOURNALCTL: &str = include_str!("fixtures/fake-journalctl.sh");
 const APT_MARK: &str = include_str!("fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("fixtures/fake-ps.sh");
 const WHO: &str = include_str!("fixtures/fake-who.sh");
@@ -99,6 +100,9 @@ async fn rig_with(conf: &str, grace: Duration, uids: Option<Vec<u32>>) -> Rig {
         zoneinfo_dir: dir.path().join("no-zoneinfo"),
         host_zone: Some("America/Chicago".into()),
         settings_limits: overseer_exec::SettingsLimits::production(),
+        journalctl: script(dir.path(), "fake-journalctl.sh", JOURNALCTL),
+        proc_dir: dir.path().join("proc"),
+        uptime_path: dir.path().join("uptime"),
     };
     let listener = bind(&cfg).unwrap();
     let socket = cfg.socket.clone();
@@ -257,7 +261,9 @@ async fn status_advertises_the_schedule_preview() {
     let r = rig("").await;
     let mut c = Client::connect(&r.socket).await;
     let Reply::Status { status } = c.ok(Operation::Status {}).await else { panic!() };
-    assert_eq!(status.features, vec!["schedule-preview/1".to_string()]);
+    // The list grows with each feature (services/1 and services/2 since the service manager); the preview stays in it.
+    assert_eq!(status.features, overseer_proto::FEATURES.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+    assert!(status.features.contains(&"schedule-preview/1".to_string()));
 }
 
 #[tokio::test]

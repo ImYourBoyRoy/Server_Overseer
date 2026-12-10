@@ -12,13 +12,12 @@
   import { getPref, setPref } from './prefs.ts';
   import RunningPanel from './RunningPanel.svelte';
   import SchedulesTab from './SchedulesTab.svelte';
-  import ServicesPanel from './ServicesPanel.svelte';
+  import ServicesTab from './ServicesTab.svelte';
   import StatusPill from './StatusPill.svelte';
   import SudoDialog from './SudoDialog.svelte';
   import Tabs from './Tabs.svelte';
-  import UnitDialog from './UnitDialog.svelte';
   import UpdatesTab from './UpdatesTab.svelte';
-  import type { BusyRules, Host, HostStatus, ServiceAction, TabDef } from './types.ts';
+  import type { BusyRules, Host, HostStatus, TabDef } from './types.ts';
 
   // The app creates one of these per selected host (keyed by host id), so state here starts fresh per host.
   let {
@@ -157,26 +156,9 @@
     }
   }
 
-  // ---- the unit details dialog (what a service is, its file, its settings) ----
-  let inspecting = $state<string | null>(null);
-
-  // ---- service control (only on a host whose daemon is ready) ----
-  let pending = $state<{ unit: string; action: ServiceAction } | null>(null);
+  // ---- service control lives in the Services tab (list, drawer, confirmation); here only the job end is watched ----
   let seenJob: string | null = null;
   let seenFor = '';
-  const VERB: Record<ServiceAction, string> = { start: 'Start', stop: 'Stop', restart: 'Restart', enable: 'Enable at boot', disable: 'Disable at boot' };
-  const EFFECT: Record<ServiceAction, string> = {
-    start: 'It starts now and keeps whatever boot setting it had.',
-    stop: 'It stops now. If it is enabled it starts again at the next boot.',
-    restart: 'It stops and starts again, which interrupts anything connected to it.',
-    enable: 'It will start at every boot. It is not started now.',
-    disable: 'It will no longer start at boot. If it is running, it keeps running until stopped.',
-  };
-  const pendingWarning = $derived(pending ? view.protection[pending.unit] : undefined);
-
-  $effect(() => {
-    if (managed && status?.ok) void view.loadProtection([...status.services, ...status.timers].map((s) => s.unit));
-  });
 
   // When a job finishes, re-read the host so the lists show the new state.
   $effect(() => {
@@ -195,14 +177,6 @@
       onrefresh();
     }
   });
-
-  async function confirmService() {
-    const p = pending;
-    pending = null;
-    if (!p) return;
-    const accepted = await view.run({ op: 'service_control', unit: p.unit, action: p.action }, `${VERB[p.action]}: ${p.unit}`);
-    if (accepted) select('activity');
-  }
 </script>
 
 <article class="host-detail">
@@ -233,15 +207,7 @@
     {:else if current === 'updates' && status?.ok}
       <UpdatesTab {host} {status} {view} busy={activity} policy={view.policy?.policy ?? null} goto={select} {oninstall} />
     {:else if current === 'services' && status?.ok}
-      <ServicesPanel
-        services={status.services}
-        timers={status.timers}
-        protection={view.protection}
-        canControl={managed}
-        busy={view.working || !!view.status?.running || (view.status?.held ?? false)}
-        onaction={(unit, action) => (pending = { unit, action })}
-        oninspect={(unit) => (inspecting = unit)}
-      />
+      <ServicesTab {host} {status} {view} {now} goto={select} />
     {:else if current === 'network' && status?.ok}
       <PortsPanel hostId={host.id} ports={status.ports} addresses={host.addresses.filter((a) => a.enabled).map((a) => a.addr)} />
     {:else if current === 'running' && status?.ok}
@@ -257,26 +223,6 @@
     {/if}
   </Tabs>
 </article>
-
-{#if inspecting}
-  <UnitDialog {host} {view} unit={inspecting} protection={view.protection} onaction={(unit, action) => (pending = { unit, action })} onclose={() => (inspecting = null)} />
-{/if}
-
-<ConfirmDialog
-  open={pending !== null}
-  title={pending ? `${VERB[pending.action]}: ${pending.unit}?` : ''}
-  confirmLabel={pending ? VERB[pending.action] : ''}
-  danger={pending?.action === 'stop' || pending?.action === 'disable'}
-  typeToConfirm={pendingWarning?.level === 'warn' && pending ? pending.unit : ''}
-  onconfirm={confirmService}
-  oncancel={() => (pending = null)}
->
-  {#if pending}
-    <p><b>{VERB[pending.action]}</b> <code>{pending.unit}</code> on <b>{host.name}</b>.</p>
-    <p>{EFFECT[pending.action]}</p>
-    {#if pendingWarning}<p class="banner tone-warn">{pendingWarning.text}</p>{/if}
-  {/if}
-</ConfirmDialog>
 
 <ConfirmDialog open={removeOpen} title="Remove {host.name} from Overseer?" confirmLabel="Remove" danger onconfirm={removeServer} oncancel={() => (removeOpen = false)}>
   <p>The app forgets this server. <b>Nothing changes on the server</b>: if the daemon is installed there, it stays installed. Uninstall it first if you want it gone.</p>

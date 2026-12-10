@@ -172,10 +172,10 @@ async fn connection(cfg: Arc<Config>, stream: UnixStream) -> std::io::Result<()>
 
 async fn handle(cfg: &Config, caller: &Caller, id: u64, op: Operation) -> Frame {
     // A state-changing request is audited *before* it is forwarded. If the audit log cannot be written,
-    // the request is refused: nothing happens that is not on record.
-    if op.is_mutating()
-        && let Err(e) = audit(&cfg.audit_log, caller, &op, "attempt")
-    {
+    // the request is refused: nothing happens that is not on record. A read whose answer can hold secrets (the unit
+    // journal) is recorded the same way: who read what, never the text.
+    let audited = op.is_mutating() || op.audits_read();
+    if audited && let Err(e) = audit(&cfg.audit_log, caller, &op, "attempt") {
         return error_frame(id, ErrorCode::Unavailable, format!("the audit log is not writable ({e}); refusing to act"));
     }
     let frame = match forward(cfg, caller, id, &op).await {
@@ -186,7 +186,7 @@ async fn handle(cfg: &Config, caller: &Caller, id: u64, op: Operation) -> Frame 
         Frame::Reply { .. } => "ok".to_string(),
         Frame::Error { code, .. } => format!("{code:?}").to_lowercase(),
     };
-    if op.is_mutating() {
+    if audited {
         let _ = audit(&cfg.audit_log, caller, &op, &outcome);
     }
     frame

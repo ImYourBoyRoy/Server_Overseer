@@ -98,6 +98,8 @@ pub(super) enum Builtin {
     },
     /// Restart services natively (see `ops/restart.rs`).
     Services(Arc<super::restart::ServicesPlan>),
+    /// One service action decided by the service manager (see `ops/services.rs`).
+    Manager(Arc<super::services::ManagerPlan>),
 }
 
 /// One step of a job, with the extras a task needs.
@@ -557,6 +559,7 @@ impl Executor {
             Builtin::BlockerCheck => self.second_blocker_check(id).await,
             Builtin::GracefulReady { libvirt, docker } => self.graceful_step_ready(id, *libvirt, *docker).await,
             Builtin::Services(plan) => self.run_services(id, plan).await,
+            Builtin::Manager(plan) => self.run_manager(id, plan).await,
             Builtin::Arm(tasks) => {
                 let snap: Snapshot =
                     std::fs::read_to_string(self.snapshot_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

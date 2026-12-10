@@ -1,0 +1,937 @@
+{
+  "actions": [
+    {
+      "action": "start",
+      "cli": "start",
+      "done": "started",
+      "effect": "It starts now and keeps whatever boot setting it had.",
+      "label": "Start"
+    },
+    {
+      "action": "stop",
+      "cli": "stop",
+      "done": "stopped",
+      "effect": "It stops now. If it is enabled it starts again at the next boot.",
+      "label": "Stop"
+    },
+    {
+      "action": "restart",
+      "cli": "restart",
+      "done": "restarted",
+      "effect": "It stops and starts again, which interrupts anything connected to it.",
+      "label": "Restart"
+    },
+    {
+      "action": "reload",
+      "cli": "reload",
+      "done": "reloaded",
+      "effect": "It re-reads its settings without stopping, so connections stay up.",
+      "label": "Reload"
+    },
+    {
+      "action": "reset_failed",
+      "cli": "reset-failed",
+      "done": "cleared",
+      "effect": "It forgets that the unit failed, so it no longer shows as failed. Nothing is started or stopped.",
+      "label": "Clear failure"
+    },
+    {
+      "action": "enable",
+      "cli": "enable",
+      "done": "enabled",
+      "effect": "It will start at every boot. It is not started now.",
+      "label": "Enable at boot"
+    },
+    {
+      "action": "enable_now",
+      "cli": "enable --now",
+      "done": "enabled and started",
+      "effect": "It will start at every boot, and it starts now.",
+      "label": "Enable at boot and start"
+    },
+    {
+      "action": "disable",
+      "cli": "disable",
+      "done": "disabled",
+      "effect": "It will no longer start at boot. If it is running, it keeps running until stopped.",
+      "label": "Disable at boot"
+    },
+    {
+      "action": "disable_now",
+      "cli": "disable --now",
+      "done": "disabled and stopped",
+      "effect": "It will no longer start at boot, and it stops now.",
+      "label": "Disable at boot and stop"
+    }
+  ],
+  "capabilities": [
+    {
+      "action": null,
+      "agents": "read",
+      "app": "serviceList",
+      "built": true,
+      "class": null,
+      "cli": "service list",
+      "id": "service.list",
+      "kind": "read",
+      "mcp": "list_services",
+      "op": "list_units",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": "--kind",
+          "name": "kinds",
+          "required": false,
+          "shape": "array of service|timer|socket|path"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--state",
+          "name": "state",
+          "required": false,
+          "shape": "all|running|active|failed|inactive"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--enabled",
+          "name": "enablement",
+          "required": false,
+          "shape": "enabled|disabled|masked|static"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--search",
+          "name": "query",
+          "required": false,
+          "shape": "text, at most 64 characters"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--needs-restart",
+          "name": "needs_restart",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--overridden",
+          "name": "overridden",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--protected",
+          "name": "protected",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--limit",
+          "name": "limit",
+          "required": false,
+          "shape": "integer, 1 to 500 for an agent"
+        }
+      ],
+      "phase": "S0",
+      "since": "services/1",
+      "summary": "List the services, timers, sockets and paths on a host, with their state and what may be done to them.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "read",
+      "app": "serviceShow",
+      "built": true,
+      "class": null,
+      "cli": "service show",
+      "id": "service.show",
+      "kind": "read",
+      "mcp": "show_service",
+      "op": "read_unit",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--journal",
+          "name": "journal",
+          "required": false,
+          "shape": "boolean"
+        }
+      ],
+      "phase": "S0",
+      "since": "baseline",
+      "summary": "Show one unit: its state, unit file, connected units and what may be done to it.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "read",
+      "app": "serviceJournal",
+      "built": true,
+      "class": null,
+      "cli": "service journal",
+      "id": "service.journal",
+      "kind": "read",
+      "mcp": "service_journal",
+      "op": "read_journal",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--lines",
+          "name": "lines",
+          "required": false,
+          "shape": "integer, 1 to 200"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--errors",
+          "name": "errors_only",
+          "required": false,
+          "shape": "boolean"
+        }
+      ],
+      "phase": "S0",
+      "since": "services/1",
+      "summary": "Read the latest journal lines of one unit (redacted, at most 200).",
+      "why_not": []
+    },
+    {
+      "action": "start",
+      "agents": "ask",
+      "app": "serviceStart",
+      "built": true,
+      "class": "restart",
+      "cli": "service start",
+      "id": "service.start",
+      "kind": "change",
+      "mcp": "request_service_start",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S1",
+      "since": "baseline",
+      "summary": "Start a unit now; its boot setting stays as it was.",
+      "why_not": []
+    },
+    {
+      "action": "restart",
+      "agents": "ask",
+      "app": "serviceRestart",
+      "built": true,
+      "class": "restart",
+      "cli": "service restart",
+      "id": "service.restart",
+      "kind": "change",
+      "mcp": "request_service_restart",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S1",
+      "since": "baseline",
+      "summary": "Restart a unit, which interrupts anything connected to it.",
+      "why_not": []
+    },
+    {
+      "action": "reload",
+      "agents": "ask",
+      "app": "serviceReload",
+      "built": true,
+      "class": "restart",
+      "cli": "service reload",
+      "id": "service.reload",
+      "kind": "change",
+      "mcp": "request_service_reload",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S1",
+      "since": "services/2",
+      "summary": "Reload a unit's settings without stopping it.",
+      "why_not": []
+    },
+    {
+      "action": "reset_failed",
+      "agents": "ask",
+      "app": "serviceResetFailed",
+      "built": true,
+      "class": "restart",
+      "cli": "service reset-failed",
+      "id": "service.reset_failed",
+      "kind": "change",
+      "mcp": "request_service_reset_failed",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S1",
+      "since": "services/2",
+      "summary": "Clear a unit's failed state; nothing is started or stopped.",
+      "why_not": []
+    },
+    {
+      "action": "stop",
+      "agents": "ask",
+      "app": "serviceStop",
+      "built": false,
+      "class": "restart",
+      "cli": "service stop",
+      "id": "service.stop",
+      "kind": "change",
+      "mcp": "request_service_stop",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S2",
+      "since": "baseline",
+      "summary": "Stop a unit now; it starts again at boot if it is enabled.",
+      "why_not": []
+    },
+    {
+      "action": "enable",
+      "agents": "ask",
+      "app": "serviceEnable",
+      "built": false,
+      "class": "restart",
+      "cli": "service enable",
+      "id": "service.enable",
+      "kind": "change",
+      "mcp": "request_service_enable",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S2",
+      "since": "baseline",
+      "summary": "Enable a unit at boot; it is not started now.",
+      "why_not": []
+    },
+    {
+      "action": "enable_now",
+      "agents": "ask",
+      "app": "serviceEnableNow",
+      "built": false,
+      "class": "restart",
+      "cli": "service enable --now",
+      "id": "service.enable_now",
+      "kind": "change",
+      "mcp": "request_service_enable_now",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S2",
+      "since": "services/2",
+      "summary": "Enable a unit at boot and start it now.",
+      "why_not": []
+    },
+    {
+      "action": "disable",
+      "agents": "ask",
+      "app": "serviceDisable",
+      "built": false,
+      "class": "restart",
+      "cli": "service disable",
+      "id": "service.disable",
+      "kind": "change",
+      "mcp": "request_service_disable",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S2",
+      "since": "baseline",
+      "summary": "Disable a unit at boot; if it runs, it keeps running.",
+      "why_not": []
+    },
+    {
+      "action": "disable_now",
+      "agents": "ask",
+      "app": "serviceDisableNow",
+      "built": false,
+      "class": "restart",
+      "cli": "service disable --now",
+      "id": "service.disable_now",
+      "kind": "change",
+      "mcp": "request_service_disable_now",
+      "op": "service_control",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S2",
+      "since": "services/2",
+      "summary": "Disable a unit at boot and stop it now.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "ask",
+      "app": "serviceOverrideSet",
+      "built": false,
+      "class": null,
+      "cli": "service override set",
+      "id": "service.override_set",
+      "kind": "change",
+      "mcp": "request_set_override",
+      "op": "set_override",
+      "params": [],
+      "phase": "S3",
+      "since": "baseline",
+      "summary": "Save a few allow-listed settings in this tool's own override file for a unit.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "ask",
+      "app": "serviceOverrideRemove",
+      "built": false,
+      "class": null,
+      "cli": "service override remove",
+      "id": "service.override_remove",
+      "kind": "change",
+      "mcp": "request_remove_override",
+      "op": "remove_override",
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        }
+      ],
+      "phase": "S3",
+      "since": "baseline",
+      "summary": "Remove this tool's override file from a unit.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "read",
+      "app": "serviceProtectList",
+      "built": false,
+      "class": null,
+      "cli": "service protect list",
+      "id": "service.protect_list",
+      "kind": "read",
+      "mcp": "get_policy",
+      "op": "get_policy",
+      "params": [],
+      "phase": "S2",
+      "since": "services/3",
+      "summary": "List the extra protection rules this host's owner added.",
+      "why_not": []
+    },
+    {
+      "action": null,
+      "agents": "never",
+      "app": "serviceProtectSet",
+      "built": false,
+      "class": null,
+      "cli": "service protect add|remove",
+      "id": "service.protect_set",
+      "kind": "admin",
+      "mcp": null,
+      "op": "set_policy",
+      "params": [],
+      "phase": "S2",
+      "since": "services/3",
+      "summary": "Add or remove an owner protection rule.",
+      "why_not": [
+        {
+          "surface": "mcp",
+          "why": "agents may not edit protection rules"
+        }
+      ]
+    },
+    {
+      "action": null,
+      "agents": "never",
+      "app": "serviceBulk",
+      "built": false,
+      "class": null,
+      "cli": null,
+      "id": "service.bulk",
+      "kind": "admin",
+      "mcp": null,
+      "op": "service_control",
+      "params": [],
+      "phase": "S4",
+      "since": "services/2",
+      "summary": "Restart or start a service on several servers, one at a time.",
+      "why_not": [
+        {
+          "surface": "cli",
+          "why": "one host per socket"
+        },
+        {
+          "surface": "mcp",
+          "why": "agents never act on several hosts"
+        }
+      ]
+    }
+  ],
+  "confirm": {
+    "restart": "restart {unit} on {host}"
+  },
+  "features": [
+    "schedule-preview/1",
+    "services/1",
+    "services/2"
+  ],
+  "generated_by": "cargo run -p overseer-proto --example dump_service_table (scripts/gen-service-table.sh)",
+  "reasons": [
+    {
+      "id": "self",
+      "params": [],
+      "protection": true,
+      "sentence": "This is Server Overseer itself.",
+      "short": "protected: Server Overseer"
+    },
+    {
+      "id": "core",
+      "params": [],
+      "protection": true,
+      "sentence": "A core systemd service: it is restarted only by a reboot.",
+      "short": "protected: core service"
+    },
+    {
+      "id": "core_bus",
+      "params": [],
+      "protection": true,
+      "sentence": "The system message bus: stopping it breaks the machine until a reboot.",
+      "short": "protected: system bus"
+    },
+    {
+      "id": "core_polkit",
+      "params": [],
+      "protection": true,
+      "sentence": "Authorisation for system services.",
+      "short": "protected: authorisation"
+    },
+    {
+      "id": "core_user",
+      "params": [],
+      "protection": true,
+      "sentence": "A logged-in user's session manager.",
+      "short": "protected: user session"
+    },
+    {
+      "id": "core_user_runtime",
+      "params": [],
+      "protection": true,
+      "sentence": "A logged-in user's session.",
+      "short": "protected: user session"
+    },
+    {
+      "id": "core_login",
+      "params": [],
+      "protection": true,
+      "sentence": "A login console.",
+      "short": "protected: login console"
+    },
+    {
+      "id": "core_emergency",
+      "params": [],
+      "protection": true,
+      "sentence": "Emergency mode.",
+      "short": "protected: emergency mode"
+    },
+    {
+      "id": "core_rescue",
+      "params": [],
+      "protection": true,
+      "sentence": "Rescue mode.",
+      "short": "protected: rescue mode"
+    },
+    {
+      "id": "network",
+      "params": [],
+      "protection": true,
+      "sentence": "Networking: stopping it can cut the host off.",
+      "short": "protected: networking"
+    },
+    {
+      "id": "out_of_scope",
+      "params": [],
+      "protection": true,
+      "sentence": "Managed elsewhere and out of scope here: firewall, networking, fan control, hardware management and the virtual machines' shutdown.",
+      "short": "protected: managed elsewhere"
+    },
+    {
+      "id": "fan_controller",
+      "params": [],
+      "protection": true,
+      "sentence": "The fan controller is managed separately and is out of scope here.",
+      "short": "protected: fan controller"
+    },
+    {
+      "id": "vm_guests",
+      "params": [],
+      "protection": true,
+      "sentence": "Stopping it shuts the virtual machines down. Use the VM shutdown tools instead.",
+      "short": "protected: virtual machines"
+    },
+    {
+      "id": "lifeline",
+      "params": [],
+      "protection": true,
+      "sentence": "This is remote access to the host: stopping it would lock you out.",
+      "short": "protected: remote access"
+    },
+    {
+      "id": "lifeline_tailscale",
+      "params": [],
+      "protection": true,
+      "sentence": "This is remote access over Tailscale.",
+      "short": "protected: remote access"
+    },
+    {
+      "id": "warn_docker",
+      "params": [],
+      "protection": false,
+      "sentence": "Stopping or restarting Docker stops every container on this host.",
+      "short": "caution: containers stop"
+    },
+    {
+      "id": "warn_containerd",
+      "params": [],
+      "protection": false,
+      "sentence": "Stopping or restarting containerd stops the containers it runs.",
+      "short": "caution: containers stop"
+    },
+    {
+      "id": "warn_libvirtd",
+      "params": [],
+      "protection": false,
+      "sentence": "Management of the virtual machines stops; running guests keep running.",
+      "short": "caution: VM management stops"
+    },
+    {
+      "id": "warn_smbd",
+      "params": [],
+      "protection": false,
+      "sentence": "File shares disconnect for everyone using them.",
+      "short": "caution: file shares disconnect"
+    },
+    {
+      "id": "warn_nmbd",
+      "params": [],
+      "protection": false,
+      "sentence": "File share name discovery stops.",
+      "short": "caution: share discovery stops"
+    },
+    {
+      "id": "warn_ollama",
+      "params": [],
+      "protection": false,
+      "sentence": "Models stop answering until it is started again.",
+      "short": "caution: models stop"
+    },
+    {
+      "id": "warn_nvidia",
+      "params": [],
+      "protection": false,
+      "sentence": "GPU state is no longer kept loaded.",
+      "short": "caution: GPU state"
+    },
+    {
+      "id": "required_service",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "This host's update rules require {unit} to be running. Stopping or disabling it makes the next update report a failed health check.",
+      "short": "caution: the update rules require it"
+    },
+    {
+      "id": "reserved_port",
+      "params": [
+        "via"
+      ],
+      "protection": true,
+      "sentence": "It serves port {via}, which is reserved for another project.",
+      "short": "protected: reserved port"
+    },
+    {
+      "id": "via_alias",
+      "params": [
+        "unit",
+        "via"
+      ],
+      "protection": true,
+      "sentence": "{unit} is another name for {via}, which is protected.",
+      "short": "protected: another name for a protected unit"
+    },
+    {
+      "id": "via_trigger",
+      "params": [
+        "unit",
+        "via"
+      ],
+      "protection": true,
+      "sentence": "{unit} starts, or is started by, {via}, which is protected.",
+      "short": "protected: linked to a protected unit"
+    },
+    {
+      "id": "via_dependents",
+      "params": [
+        "unit",
+        "via"
+      ],
+      "protection": true,
+      "sentence": "Stopping {unit} would also stop {via}, which is protected.",
+      "short": "protected: a protected unit depends on it"
+    },
+    {
+      "id": "via_dependents_limit",
+      "params": [
+        "unit"
+      ],
+      "protection": true,
+      "sentence": "Too many units depend on {unit} to check them all, so it is not changed from here.",
+      "short": "protected: too many dependents to check"
+    },
+    {
+      "id": "owner",
+      "params": [
+        "why"
+      ],
+      "protection": true,
+      "sentence": "This host's rule: {why}.",
+      "short": "protected: this host's rule"
+    },
+    {
+      "id": "confirm_needed",
+      "params": [
+        "unit",
+        "phrase"
+      ],
+      "protection": false,
+      "sentence": "Restarting {unit} may cut your connection for a moment. To go ahead, send this confirmation exactly: {phrase}",
+      "short": "restart needs confirmation"
+    },
+    {
+      "id": "confirm_wrong",
+      "params": [
+        "phrase"
+      ],
+      "protection": false,
+      "sentence": "The confirmation did not match, so nothing was done. It must be exactly: {phrase}",
+      "short": ""
+    },
+    {
+      "id": "preflight_failed",
+      "params": [
+        "unit",
+        "first_line"
+      ],
+      "protection": false,
+      "sentence": "{unit}'s configuration has errors, so restarting it could lock you out: {first_line}. Nothing was changed.",
+      "short": ""
+    },
+    {
+      "id": "guard_failed",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "The safety timer for {unit} could not be set, so nothing was changed.",
+      "short": ""
+    },
+    {
+      "id": "no_such_unit",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "{unit} does not exist on this host.",
+      "short": ""
+    },
+    {
+      "id": "masked",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "{unit} is masked, so it cannot be started or enabled. Unmasking is done on the host itself.",
+      "short": "masked"
+    },
+    {
+      "id": "template",
+      "params": [
+        "unit",
+        "example"
+      ],
+      "protection": false,
+      "sentence": "{unit} is a template. Name an instance, like {example}.",
+      "short": "template"
+    },
+    {
+      "id": "transient",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "{unit} is a temporary unit with no unit file, so it cannot be enabled, disabled or edited.",
+      "short": "temporary"
+    },
+    {
+      "id": "static",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "{unit} has no install section, so it cannot be enabled or disabled. It starts when something else needs it.",
+      "short": "no boot setting"
+    },
+    {
+      "id": "cannot_reload",
+      "params": [
+        "unit"
+      ],
+      "protection": false,
+      "sentence": "{unit} does not support reload. Use restart instead.",
+      "short": ""
+    },
+    {
+      "id": "job_running",
+      "params": [],
+      "protection": false,
+      "sentence": "A job is already running on this host. Wait for it to finish, or stop it.",
+      "short": ""
+    },
+    {
+      "id": "queue_held",
+      "params": [],
+      "protection": false,
+      "sentence": "The queue is held, so no new jobs start. Press Resume first.",
+      "short": ""
+    },
+    {
+      "id": "run_locked",
+      "params": [
+        "message"
+      ],
+      "protection": false,
+      "sentence": "An update run is in progress ({message}). Wait for it to finish.",
+      "short": ""
+    },
+    {
+      "id": "busy_rule",
+      "params": [
+        "items"
+      ],
+      "protection": false,
+      "sentence": "blocked by this host's rule while it is busy: {items}. Wait for it to finish, or change the rule.",
+      "short": ""
+    },
+    {
+      "id": "foreign_dropin",
+      "params": [
+        "path"
+      ],
+      "protection": false,
+      "sentence": "{path} was not written by Server Overseer, so it will not be replaced.",
+      "short": ""
+    },
+    {
+      "id": "collateral",
+      "params": [
+        "unit",
+        "via"
+      ],
+      "protection": false,
+      "sentence": "Stopping {unit} also stopped {via}. {via} was started again.",
+      "short": ""
+    },
+    {
+      "id": "old_daemon",
+      "params": [
+        "feature"
+      ],
+      "protection": false,
+      "sentence": "This host's Overseer is older than this command ({feature} is missing). Update it, then try again.",
+      "short": ""
+    },
+    {
+      "id": "unknown",
+      "params": [],
+      "protection": true,
+      "sentence": "This unit has a restriction this version does not know how to describe.",
+      "short": "restricted"
+    }
+  ]
+}

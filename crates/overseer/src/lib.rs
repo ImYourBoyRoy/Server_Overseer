@@ -354,3 +354,247 @@ mod access_tests {
         assert!(u.is_empty() && g.is_empty());
     }
 }
+
+// ---- the service manager's text (sections 8 and 11 of docs/SERVICES_MANAGER.md) ----------------------------------------
+
+/// The parameters a protection sentence takes, for a unit and the unit or port it traces to.
+fn unit_params(unit: &str, via: Option<&str>) -> overseer_proto::services::Params {
+    let p = overseer_proto::services::Params::new().with("unit", unit);
+    match via {
+        Some(v) => p.with("via", v),
+        None => p,
+    }
+}
+
+/// The host's own sentence for why `action` is not allowed on this unit, or `None` when it is (or the host is too old to
+/// say: an older daemon sends no `actions`, and then its own refusal is the answer). Every surface prints this one text.
+pub fn service_refusal(info: &overseer_proto::UnitInfo, action: overseer_proto::ServiceAction) -> Option<String> {
+    use overseer_proto::services::{ReasonCode, refusal_for};
+    let a = info.actions.iter().find(|a| a.action == overseer_proto::ActionKey::from(action))?;
+    if a.allowed {
+        return None;
+    }
+    let params = unit_params(&info.name, a.via.as_deref());
+    Some(match a.reason {
+        Some(reason) => refusal_for(reason, &params, false),
+        None => refusal_for(ReasonCode::Unknown, &params, false),
+    })
+}
+
+/// The sentence a person is shown before an allowed action on a unit that needs care (a warning), or `None`.
+pub fn service_care(info: &overseer_proto::UnitInfo, action: overseer_proto::ServiceAction) -> Option<String> {
+    let a = info.actions.iter().find(|a| a.action == overseer_proto::ActionKey::from(action))?;
+    if !a.allowed {
+        return None;
+    }
+    let params = unit_params(&info.name, a.via.as_deref());
+    a.reason.map(|reason| overseer_proto::services::refusal_for(reason, &params, false))
+}
+
+/// The sentence for a daemon that lacks a feature this command needs.
+pub fn old_daemon(feature: &str) -> String {
+    use overseer_proto::services::{Params, ReasonCode, refusal};
+    refusal(ReasonCode::OldDaemon, &Params::new().with("feature", feature))
+}
+
+pub fn has_feature(s: &StatusInfo, feature: &str) -> bool {
+    s.features.iter().any(|f| f == feature)
+}
+
+/// `5s ago`, `3m ago`, `2h ago`, `2d ago`.
+pub fn ago(now: u64, then: u64) -> String {
+    let d = now.saturating_sub(then);
+    match d {
+        0..=59 => format!("{d}s ago"),
+        60..=3599 => format!("{}m ago", d / 60),
+        3600..=86_399 => format!("{}h ago", d / 3600),
+        _ => format!("{}d ago", d / 86_400),
+    }
+}
+
+/// `900 B`, `14 MB`, `1.5 GB` (binary units, the way `systemctl status` prints them).
+pub fn bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 || v >= 10.0 { format!("{} {}", v.round() as u64, UNITS[i]) } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+fn state_word(active: &str, sub: &str) -> String {
+    match active {
+        "inactive" => "stopped".into(),
+        "active" if !sub.is_empty() => sub.into(),
+        other => other.into(),
+    }
+}
+
+/// The notes of one row, each from the wording table's short form.
+fn row_notes(r: &overseer_proto::UnitRow) -> String {
+    use overseer_proto::services::reason_words;
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(p) = &r.protection {
+        notes.push(reason_words(p.reason).short.to_string());
+    }
+    if r.failed && !r.result.is_empty() {
+        notes.push(format!("failed: {}", r.result));
+    }
+    if r.has_override {
+        notes.push("override".into());
+    }
+    if r.needs_restart == Some(true) {
+        notes.push("needs restart".into());
+    }
+    notes.retain(|n| !n.is_empty());
+    notes.join("; ")
+}
+
+/// The unit list as a table, then one footer line (`3 of 214 shown`) and the daemon's notes.
+pub fn units(rows: &[overseer_proto::UnitRow], total: u32, truncated: bool, notes: &[String], taken_at: u64, filter_words: &str) -> String {
+    let width = rows.iter().map(|r| r.name.chars().count()).max().unwrap_or(4).clamp(4, 48);
+    let mut out = format!("{:<width$}  {:<10} {:<9} {:<10} {:<8} NOTES\n", "UNIT", "STATE", "AT BOOT", "SINCE", "MEMORY");
+    for r in rows {
+        let since = r.since.map_or("-".to_string(), |t| ago(taken_at, t));
+        let mem = r.memory_bytes.map_or("-".to_string(), bytes);
+        out.push_str(&format!(
+            "{:<width$}  {:<10} {:<9} {:<10} {:<8} {}\n",
+            r.name,
+            state_word(&r.active, &r.sub),
+            if r.enablement.is_empty() { "-" } else { &r.enablement },
+            since,
+            mem,
+            row_notes(r)
+        ));
+    }
+    let more = if truncated { ", the list was cut" } else { "" };
+    out.push_str(&format!("{} of {total} shown{more}{filter_words}\n", rows.len()));
+    for n in notes {
+        out.push_str(&format!("note: {n}\n"));
+    }
+    out
+}
+
+/// One unit: what it is, its state, what may be done to it and why not, then its unit file.
+pub fn unit_detail(i: &overseer_proto::UnitInfo) -> String {
+    use overseer_proto::ActionKey;
+    use overseer_proto::services::{Params, reason_words, refusal_for};
+    let mut out = format!("{}{}\n", i.name, if i.description.is_empty() { String::new() } else { format!(" - {}", i.description) });
+    let kind = i.kind.map_or(String::new(), |k| format!("{} ", k.word()));
+    out.push_str(&format!("state: {kind}{} ({}), at boot: {}\n", i.active, i.sub, if i.enabled.is_empty() { "-" } else { &i.enabled }));
+    if !i.since.is_empty() {
+        out.push_str(&format!("since: {}\n", i.since));
+    }
+    let mut facts: Vec<String> = Vec::new();
+    if let Some(p) = i.main_pid.filter(|p| *p > 0) {
+        facts.push(format!("pid {p}"));
+    }
+    if let Some(m) = i.memory_bytes {
+        facts.push(format!("memory {}", bytes(m)));
+    }
+    if let Some(c) = i.cpu_secs {
+        facts.push(format!("cpu {c} s"));
+    }
+    if let Some(n) = i.n_restarts {
+        facts.push(format!("{n} restarts"));
+    }
+    if !facts.is_empty() {
+        out.push_str(&format!("{}\n", facts.join(", ")));
+    }
+    if !i.result.is_empty() && i.result != "success" {
+        out.push_str(&format!("last result: {}\n", i.result));
+    }
+    if let Some(n) = i.needs_restart {
+        out.push_str(&format!("needs a restart: {}\n", if n { "yes" } else { "no" }));
+    }
+    if let Some(p) = &i.protection {
+        let params: Params = unit_params(&i.name, p.via.as_deref());
+        out.push_str(&format!(
+            "{}: {}\n",
+            if p.level == overseer_proto::ProtectionLevel::Warn { "caution" } else { "protected" },
+            refusal_for_bare(p.reason, &params)
+        ));
+    }
+    for n in &i.policy_notes {
+        out.push_str(&format!("note: {}\n", refusal_for_bare(n.reason, &unit_params(&i.name, n.via.as_deref()))));
+    }
+    let list = |label: &str, v: &[String]| if v.is_empty() { String::new() } else { format!("{label}: {}\n", v.join(" ")) };
+    out.push_str(&list("also known as", &i.aliases.iter().filter(|a| **a != i.name).cloned().collect::<Vec<_>>()));
+    out.push_str(&list("starts", &i.triggers));
+    out.push_str(&list("started by", &i.triggered_by));
+    out.push_str(&list("required by", &i.required_by));
+    out.push_str(&list("wanted by", &i.wanted_by));
+    if !i.fragment_path.is_empty() {
+        out.push_str(&format!("file: {}\n", i.fragment_path));
+    }
+    if !i.package.is_empty() {
+        out.push_str(&format!("package: {}\n", i.package));
+    }
+    if !i.override_settings.is_empty() || i.override_foreign {
+        out.push_str(&format!(
+            "override: {} ({} setting{}{})\n",
+            i.override_path,
+            i.override_settings.len(),
+            if i.override_settings.len() == 1 { "" } else { "s" },
+            if i.override_foreign { ", with hand-written parts" } else { "" }
+        ));
+    }
+    if i.actions.is_empty() {
+        out.push_str("what may be done: this host's Overseer does not say (it is older than services/1)\n");
+    } else {
+        let may: Vec<&str> = i
+            .actions
+            .iter()
+            .filter(|a| a.allowed && a.action.control().is_some_and(|c| !c.now()))
+            .map(|a| overseer_proto::services::action_words(a.action.control().unwrap_or(overseer_proto::ServiceAction::Start)).cli)
+            .collect();
+        out.push_str(&format!("may be done here: {}\n", if may.is_empty() { "nothing (read only)".to_string() } else { may.join(", ") }));
+        for a in i.actions.iter().filter(|a| !a.allowed && a.action != ActionKey::OverrideSet && a.action != ActionKey::OverrideRemove) {
+            if let (Some(c), Some(reason)) = (a.action.control(), a.reason) {
+                if !c.now() && reason_words(reason).protection {
+                    continue; // the protection sentence above already says it
+                }
+                if !c.now() {
+                    out.push_str(&format!(
+                        "  not {}: {}\n",
+                        overseer_proto::services::action_words(c).cli,
+                        refusal_for(reason, &unit_params(&i.name, a.via.as_deref()), false)
+                    ));
+                }
+            }
+        }
+    }
+    if !i.text.is_empty() {
+        out.push_str(&format!("\nunit file{}:\n{}\n", if i.text_clipped { " (cut)" } else { "" }, i.text.trim_end()));
+    }
+    out
+}
+
+/// The sentence of a reason with no refusal prefix, for a note.
+fn refusal_for_bare(reason: overseer_proto::ReasonCode, params: &overseer_proto::services::Params) -> String {
+    overseer_proto::services::refusal(reason, params)
+}
+
+/// The journal lines, one per line: time, priority word, who, text. Untrusted text: the caller prints it through [`printable`].
+pub fn journal(lines: &[overseer_proto::JournalLine], truncated: bool) -> String {
+    let mut out = String::new();
+    for l in lines {
+        let prio = match l.prio {
+            0..=2 => "crit",
+            3 => "err",
+            4 => "warn",
+            5 => "notice",
+            6 => "info",
+            _ => "debug",
+        };
+        out.push_str(&format!("{} {prio:<6} {}: {}\n", time(l.at), l.who, l.text));
+    }
+    if lines.is_empty() {
+        out.push_str("no journal lines\n");
+    }
+    if truncated {
+        out.push_str("(the reply was cut; ask for fewer lines)\n");
+    }
+    out
+}

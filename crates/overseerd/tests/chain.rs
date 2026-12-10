@@ -14,6 +14,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 const APT: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("../../overseer-exec/tests/fixtures/fake-dpkg.sh");
+const JOURNALCTL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-journalctl.sh");
 const APT_MARK: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("../../overseer-exec/tests/fixtures/fake-ps.sh");
 const WHO: &str = include_str!("../../overseer-exec/tests/fixtures/fake-who.sh");
@@ -85,6 +86,9 @@ async fn rig(opts: Opts) -> Rig {
         zoneinfo_dir: dir.path().join("no-zoneinfo"),
         host_zone: Some("America/Chicago".into()),
         settings_limits: overseer_exec::SettingsLimits::production(),
+        journalctl: script(dir.path(), "fake-journalctl.sh", JOURNALCTL),
+        proc_dir: dir.path().join("proc"),
+        uptime_path: dir.path().join("uptime"),
     };
     let exec_socket = ecfg.socket.clone();
     if opts.exec_up {
@@ -182,6 +186,25 @@ async fn every_state_changing_request_is_audited_before_and_after_and_reads_are_
         ]
     );
     assert!(lines.iter().all(|l| l["mutating"] == true && l["user"].is_string() && l["uid"] == me()));
+}
+
+#[tokio::test]
+async fn reading_a_journal_is_audited_with_who_and_what_but_never_the_text_and_other_reads_are_not() {
+    let r = rig(Opts::default()).await;
+    let mut c = client(&r.socket).await;
+    c.call(Operation::ListUnits { filter: Default::default() }).await.unwrap();
+    c.call(Operation::ReadUnit { unit: overseer_proto::ControllableUnit::new("cups.service").unwrap() }).await.unwrap();
+    assert!(audit_lines(&r).is_empty(), "list and unit reads are not audited");
+    c.call(Operation::ReadJournal { unit: overseer_proto::ControllableUnit::new("cups.service").unwrap(), lines: 20, errors_only: true })
+        .await
+        .unwrap();
+    let lines = audit_lines(&r);
+    let ops: Vec<(&str, &str)> = lines.iter().map(|l| (l["op"].as_str().unwrap(), l["outcome"].as_str().unwrap())).collect();
+    assert_eq!(
+        ops,
+        vec![("read journal cups.service (20 lines, errors only)", "attempt"), ("read journal cups.service (20 lines, errors only)", "ok")]
+    );
+    assert!(lines.iter().all(|l| l["mutating"] == false && l["user"].is_string()));
 }
 
 #[tokio::test]

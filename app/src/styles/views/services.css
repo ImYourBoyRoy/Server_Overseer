@@ -1,4 +1,4 @@
-/* ServicesPanel.svelte: styles (class prefix `svc-`). */
+/* ServicesTab.svelte and ServiceDrawer.svelte: styles (class prefix `svc-`). The drawer reuses the `unit-` content classes. */
 .svc-search {
   padding: 0.3rem 0.6rem;
   font-size: var(--fs-sm);
@@ -26,32 +26,100 @@
 .svc-name:hover code {
   text-decoration: underline;
 }
-.svc-paused {
-  margin: 0.5rem 0 0;
+.svc-paused,
+.svc-note {
+  margin: 0.5rem 0;
   font-size: var(--fs-sm);
+}
+.svc-note-line {
+  margin: 0.2rem 0;
 }
 .svc-filters {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.4rem;
   margin-bottom: 0.6rem;
 }
-.svc-filters span {
+.svc-filters .chip-btn span {
   color: var(--muted);
   margin-left: 0.2rem;
 }
-.chip-btn[aria-pressed='true'] span {
+.svc-filters .chip-btn[aria-pressed='true'] span {
   color: inherit;
 }
+.svc-select select {
+  padding: 0.2rem 0.5rem;
+  font-size: var(--fs-sm);
+}
+.svc-result {
+  min-height: 0;
+}
+.svc-result .banner,
+.svc-fail {
+  margin: 0 0 0.6rem;
+}
 .svc-scroll {
-  max-height: 26rem;
+  max-height: 32rem;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
+.svc-table {
+  font-size: var(--fs-sm);
+}
+.svc-table th,
+.svc-table td {
+  padding: 0.3rem 0.55rem;
+}
+.svc-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+.svc-table tbody th[scope='row'] {
+  color: var(--text);
+  font-weight: 400;
+}
+.svc-group th {
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.svc-unit {
+  min-width: 12rem;
+}
+.svc-open {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.svc-open:hover code {
+  text-decoration: underline;
+}
+.svc-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.svc-desc {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .svc-state {
   font-weight: var(--fw-medium);
   white-space: nowrap;
+}
+.svc-notes {
+  min-width: 8rem;
+}
+.svc-badge {
+  margin: 0 0.3rem 0.2rem 0;
+}
+.svc-why {
+  display: block;
+  max-width: 28rem;
 }
 .svc-ctl {
   white-space: nowrap;
@@ -59,19 +127,114 @@
 .svc-mini {
   margin-right: 0.25rem;
 }
-.svc-warn {
-  color: var(--restart);
-  font-weight: var(--fw-bold);
-  cursor: help;
+.svc-menu {
+  display: inline-block;
+  vertical-align: top;
 }
-.svc-table {
-  font-size: var(--fs-sm);
+.svc-menu > summary {
+  display: inline-block;
+  list-style: none;
+  cursor: pointer;
 }
-.svc-table th, .svc-table td {
-  padding: 0.28rem 0.55rem;
+.svc-menu > summary::-webkit-details-marker {
+  display: none;
 }
-.svc-table th {
-  position: sticky;
-  top: 0;
-  background: var(--surface);
+.svc-menu > summary::after {
+  content: ' ▾';
+}
+.svc-menu[open] > summary::after {
+  content: ' ▴';
+}
+.svc-menu-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.3rem;
+  max-width: 16rem;
+}
+.svc-actions {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.svc-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.8rem;
+}
+.svc-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+}
+.svc-jbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.svc-journal {
+  margin: 0;
+  max-height: 26rem;
+  overflow: auto;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.svc-jprob {
+  color: var(--down);
+  font-weight: var(--fw-medium);
+}
+/* The drawer: a native dialog pinned to the right edge, full height. */
+.svc-drawer {
+  margin: 0 0 0 auto;
+  width: min(46rem, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: var(--radius) 0 0 var(--radius);
+  overflow: auto;
+}
+@media (max-width: 720px) {
+  .svc-col-boot {
+    display: none;
+  }
+  /* A phone: let the notes and the actions wrap so the buttons are in view without scrolling sideways. */
+  .svc-table th,
+  .svc-table td {
+    padding: 0.3rem 0.3rem;
+  }
+  .svc-unit {
+    min-width: 6.5rem;
+  }
+  .svc-open code {
+    font-size: var(--fs-xs);
+  }
+  .svc-desc {
+    display: none; /* the drawer shows it */
+  }
+  .svc-notes {
+    min-width: 0;
+  }
+  .svc-ctl {
+    white-space: normal;
+  }
+  .svc-menu-items {
+    max-width: 11rem;
+  }
+  .svc-drawer {
+    width: 100vw;
+    border-radius: 0;
+  }
 }

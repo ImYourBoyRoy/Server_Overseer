@@ -9,10 +9,14 @@ pub mod account;
 pub mod approvals;
 pub mod policy;
 pub mod schedule;
+pub mod services;
 pub mod settings;
 pub mod thermal;
 pub use account::{AccountOrigin, AccountSpec};
 pub use policy::{BusyItem, BusyRules, Census, OnBusy, OnFailure, Policy, Task, TaskKind, busy_items};
+pub use services::{
+    ActionKey, ActionState, FEATURES, Protection, ProtectionLevel, ProtectionNote, ReasonCode, UnitFilter, UnitKind, UnitRow, protection,
+};
 pub use settings::{CacheClean, FileRules, PackageLock, PackageState, SettingsInfo, UpdateSettings, UpgradeMode};
 
 use serde::{Deserialize, Serialize};
@@ -106,11 +110,11 @@ fn check_unit(s: &str) -> Result<(), ProtoError> {
 }
 
 fn check_controllable(s: &str) -> Result<(), ProtoError> {
-    // Services and timers can be started, stopped, restarted, enabled and disabled through this interface.
-    let stem = s.strip_suffix(".service").or_else(|| s.strip_suffix(".timer"));
+    // Services, timers, sockets and paths can be started, stopped, restarted, enabled and disabled through this interface.
+    let stem = [".service", ".timer", ".socket", ".path"].iter().find_map(|suffix| s.strip_suffix(suffix));
     let ok_chars = s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-' | '@' | '\\'));
     if s.len() > 256 || s.starts_with('-') || !ok_chars || stem.is_none_or(|t| t.is_empty()) {
-        return err(format!("not a valid service or timer unit name: {s:?}"));
+        return err(format!("not a valid service, timer, socket or path unit name: {s:?}"));
     }
     Ok(())
 }
@@ -133,7 +137,7 @@ validated_name!(
     check_unit
 );
 validated_name!(
-    /// A systemd `.service` or `.timer` unit name.
+    /// A systemd `.service`, `.timer`, `.socket` or `.path` unit name.
     ControllableUnit,
     check_controllable
 );
@@ -239,100 +243,72 @@ impl RunOptions {
     }
 }
 
+/// What a person can ask for on a unit. All nine are on the wire; `systemctl` verbs are literals from this table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceAction {
     Start,
     Stop,
     Restart,
+    Reload,
+    ResetFailed,
     Enable,
+    EnableNow,
     Disable,
+    DisableNow,
 }
 
 impl ServiceAction {
+    /// Every action: the one list the tests walk.
+    pub const ALL: [ServiceAction; 9] = [
+        ServiceAction::Start,
+        ServiceAction::Stop,
+        ServiceAction::Restart,
+        ServiceAction::Reload,
+        ServiceAction::ResetFailed,
+        ServiceAction::Enable,
+        ServiceAction::EnableNow,
+        ServiceAction::Disable,
+        ServiceAction::DisableNow,
+    ];
+
+    /// The `systemctl` verb (without `--now`).
     pub fn verb(self) -> &'static str {
         match self {
             ServiceAction::Start => "start",
             ServiceAction::Stop => "stop",
             ServiceAction::Restart => "restart",
-            ServiceAction::Enable => "enable",
-            ServiceAction::Disable => "disable",
+            ServiceAction::Reload => "reload",
+            ServiceAction::ResetFailed => "reset-failed",
+            ServiceAction::Enable | ServiceAction::EnableNow => "enable",
+            ServiceAction::Disable | ServiceAction::DisableNow => "disable",
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtectionLevel {
-    /// Cannot be controlled from here at all.
-    Blocked,
-    /// Allowed, but the person must be told what it affects first.
-    Warn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Protection {
-    pub level: ProtectionLevel,
-    pub text: &'static str,
-}
-
-const BLOCKED_EXACT: &[(&str, &str)] = &[
-    ("overseer-exec.service", "This is Server Overseer itself."),
-    ("overseerd.service", "This is Server Overseer itself."),
-    ("ssh.service", "This is remote access to the host: stopping it would lock you out."),
-    ("sshd.service", "This is remote access to the host: stopping it would lock you out."),
-    ("ssh.socket", "This is remote access to the host: stopping it would lock you out."),
-    ("tailscaled.service", "This is remote access over Tailscale."),
-    ("dbus.service", "The system message bus: stopping it breaks the machine until a reboot."),
-    ("dbus-broker.service", "The system message bus: stopping it breaks the machine until a reboot."),
-    ("polkit.service", "Authorisation for system services."),
-    ("NetworkManager.service", "Networking: stopping it can cut the host off."),
-    ("networking.service", "Networking: stopping it can cut the host off."),
-    ("wpa_supplicant.service", "Networking: stopping it can cut the host off."),
-    ("libvirt-guests.service", "Stopping it shuts the virtual machines down. Use the VM shutdown tools instead."),
-];
-
-const BLOCKED_PREFIX: &[(&str, &str)] = &[
-    ("systemd-", "A core systemd service: it is restarted only by a reboot."),
-    ("user@", "A logged-in user's session manager."),
-    ("user-runtime-dir@", "A logged-in user's session."),
-    ("getty@", "A login console."),
-    ("serial-getty@", "A login console."),
-    ("console-getty", "A login console."),
-    ("emergency", "Emergency mode."),
-    ("rescue", "Rescue mode."),
-];
-
-const WARN_EXACT: &[(&str, &str)] = &[
-    ("docker.service", "Stopping or restarting Docker stops every container on this host."),
-    ("containerd.service", "Stopping or restarting containerd stops the containers it runs."),
-    ("libvirtd.service", "Management of the virtual machines stops; running guests keep running."),
-    ("smbd.service", "File shares disconnect for everyone using them."),
-    ("nmbd.service", "File share name discovery stops."),
-    ("ollama.service", "Models stop answering until it is started again."),
-    ("ufw.service", "This is the firewall."),
-    ("nvidia-persistenced.service", "GPU state is no longer kept loaded."),
-];
-
-/// Whether a unit may be controlled from here. The executor enforces this; the app shows the same answer.
-pub fn protection(unit: &str) -> Option<Protection> {
-    let pick = |table: &'static [(&'static str, &'static str)], level| {
-        table.iter().find(|(n, _)| *n == unit).map(|(_, t)| Protection { level, text: t })
-    };
-    if let Some(p) = pick(BLOCKED_EXACT, ProtectionLevel::Blocked) {
-        return Some(p);
+    /// Whether the verb carries `--now`.
+    pub fn now(self) -> bool {
+        matches!(self, ServiceAction::EnableNow | ServiceAction::DisableNow)
     }
-    // Any fan controller, whatever the vendor or project calls its unit: hardware cooling is managed separately.
-    if unit.ends_with("fan-controller.service") {
-        return Some(Protection {
-            level: ProtectionLevel::Blocked,
-            text: "The fan controller is managed separately and is out of scope here.",
-        });
+
+    /// The wire name (`enable_now`).
+    pub fn wire(self) -> &'static str {
+        match self {
+            ServiceAction::Start => "start",
+            ServiceAction::Stop => "stop",
+            ServiceAction::Restart => "restart",
+            ServiceAction::Reload => "reload",
+            ServiceAction::ResetFailed => "reset_failed",
+            ServiceAction::Enable => "enable",
+            ServiceAction::EnableNow => "enable_now",
+            ServiceAction::Disable => "disable",
+            ServiceAction::DisableNow => "disable_now",
+        }
     }
-    if let Some((_, t)) = BLOCKED_PREFIX.iter().find(|(p, _)| unit.starts_with(p)) {
-        return Some(Protection { level: ProtectionLevel::Blocked, text: t });
+
+    /// The CLI and audit form (`enable --now`, `reset-failed`).
+    pub fn cli(self) -> &'static str {
+        services::action_words(self).cli
     }
-    pick(WARN_EXACT, ProtectionLevel::Warn)
 }
 
 // ---- unit overrides ----------------------------------------------------------------------------------
@@ -685,6 +661,64 @@ pub struct UnitInfo {
     /// Why it cannot be edited (empty when it can).
     pub edit_note: String,
     pub allowed: Vec<SettingSpec>,
+    // Everything below arrived with `services/1`; an older daemon omits it, so each field defaults.
+    #[serde(default)]
+    pub kind: Option<UnitKind>,
+    /// Unix seconds it last became active.
+    #[serde(default)]
+    pub since_unix: Option<u64>,
+    #[serde(default)]
+    pub main_pid: Option<u32>,
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_secs: Option<u64>,
+    #[serde(default)]
+    pub n_restarts: Option<u32>,
+    /// systemd's `Result` word (`success`, `exit-code`, ...).
+    #[serde(default)]
+    pub result: String,
+    /// Every name of the unit (systemd `Names`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub required_by: Vec<String>,
+    #[serde(default)]
+    pub wanted_by: Vec<String>,
+    #[serde(default)]
+    pub need_daemon_reload: bool,
+    #[serde(default)]
+    pub can_reload: bool,
+    #[serde(default)]
+    pub template: bool,
+    #[serde(default)]
+    pub transient: bool,
+    /// The restart verdict lists it; `None` when the verdict could not be read.
+    #[serde(default)]
+    pub needs_restart: Option<bool>,
+    #[serde(default)]
+    pub protection: Option<ProtectionNote>,
+    /// This host's own rules for the unit (for example `required_service`).
+    #[serde(default)]
+    pub policy_notes: Vec<services::PolicyNote>,
+    /// What may be done to it now, computed by the same function that enforces it.
+    #[serde(default)]
+    pub actions: Vec<ActionState>,
+}
+
+/// One line of a unit's journal, built by the executor from the journal's own fields (never raw text from the wire).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalLine {
+    /// Unix seconds.
+    pub at: u64,
+    /// Syslog priority, 0 (emergency) to 7 (debug).
+    pub prio: u8,
+    /// `identifier[pid]`, at most 48 characters.
+    pub who: String,
+    /// At most 500 characters, control characters removed. Untrusted text.
+    pub text: String,
 }
 
 /// Everything a client may ask for. Closed: there is no way to express another command.
@@ -735,14 +769,28 @@ pub enum Operation {
     Resume {},
     /// Ask the running job to stop: SIGINT, then SIGTERM after a grace period. Never SIGKILL.
     Interrupt {},
-    /// Start, stop, restart, enable or disable one service or timer. Units in the blocklist are refused.
+    /// Start, stop, restart, reload, clear a failure of, enable or disable one unit. Protected units are refused.
     ServiceControl {
         unit: ControllableUnit,
         action: ServiceAction,
     },
-    /// Read what a service or timer is: its unit file, drop-ins, state and this tool's override.
+    /// Read what a service, timer, socket or path unit is: its unit file, drop-ins, state and this tool's override.
     ReadUnit {
         unit: ControllableUnit,
+    },
+    /// Read-only: every unit of the four kinds with its state and what may be done to it, filtered. Not audited.
+    ListUnits {
+        #[serde(default)]
+        filter: UnitFilter,
+    },
+    /// Read-only: the latest journal lines of one unit (1 to 200; 0 means 50), with likely secrets redacted. The only read
+    /// that returns text a host process wrote, so it is audited (who read what, never the text).
+    ReadJournal {
+        unit: ControllableUnit,
+        #[serde(default)]
+        lines: u16,
+        #[serde(default)]
+        errors_only: bool,
     },
     /// Replace this tool's override of one unit with exactly these allow-listed settings.
     SetOverride {
@@ -814,12 +862,19 @@ impl Operation {
                 | Operation::ListJobs { .. }
                 | Operation::JobLog { .. }
                 | Operation::ReadUnit { .. }
+                | Operation::ListUnits { .. }
+                | Operation::ReadJournal { .. }
                 | Operation::GetPolicy {}
                 | Operation::GetUpdateSettings {}
                 | Operation::GetPackageStates { .. }
                 | Operation::Busy {}
                 | Operation::ScheduleDryRun { .. }
         )
+    }
+
+    /// Reads that are audited all the same, because what they return can hold secrets: the journal.
+    pub fn audits_read(&self) -> bool {
+        matches!(self, Operation::ReadJournal { .. })
     }
 
     /// One line for the audit log. Never contains anything but validated names.
@@ -843,8 +898,13 @@ impl Operation {
             Operation::Hold {} => "hold".into(),
             Operation::Resume {} => "resume".into(),
             Operation::Interrupt {} => "interrupt".into(),
-            Operation::ServiceControl { unit, action } => format!("service {} {unit}", action.verb()),
+            Operation::ServiceControl { unit, action } => format!("service {} {unit}", action.cli()),
             Operation::ReadUnit { unit } => format!("read unit {unit}"),
+            Operation::ListUnits { filter } => filter.describe(),
+            Operation::ReadJournal { unit, lines, errors_only } => {
+                let n = if *lines == 0 { services::JOURNAL_DEFAULT_LINES } else { *lines };
+                format!("read journal {unit} ({n} lines{})", if *errors_only { ", errors only" } else { "" })
+            }
             Operation::SetOverride { unit, settings } => {
                 format!(
                     "set override {unit} [{}]",
@@ -939,6 +999,21 @@ impl Operation {
             }
             Operation::SetAccount { account } if !account::valid_account_name(account.name()) || account.name() == "root" => {
                 err(format!("{:?} is not a usable account name", account.name()))
+            }
+            Operation::ListUnits { filter } => {
+                if usize::from(filter.limit) > services::LIST_MAX {
+                    return err(format!("ask for at most {} units at a time", services::LIST_MAX));
+                }
+                if filter.query.len() > 64 || filter.query.chars().any(char::is_control) {
+                    return err("the search text must be at most 64 plain characters");
+                }
+                if filter.kinds.len() > 4 || filter.kinds.iter().enumerate().any(|(i, k)| filter.kinds[..i].contains(k)) {
+                    return err("kinds are listed once each");
+                }
+                Ok(())
+            }
+            Operation::ReadJournal { lines, .. } if *lines > services::JOURNAL_MAX_LINES => {
+                err(format!("ask for at most {} journal lines", services::JOURNAL_MAX_LINES))
             }
             Operation::SetOverride { unit, settings } => {
                 if settings.is_empty() {
@@ -1120,6 +1195,23 @@ pub enum Reply {
     },
     Unit {
         unit: Box<UnitInfo>,
+    },
+    /// The answer to `ListUnits`.
+    Units {
+        units: Vec<UnitRow>,
+        /// How many units matched before the limit cut the list.
+        total: u32,
+        truncated: bool,
+        /// Things to know about this list (for example that restart flags could not be read).
+        #[serde(default)]
+        notes: Vec<String>,
+        taken_at: u64,
+    },
+    /// The answer to `ReadJournal`.
+    Journal {
+        unit: String,
+        lines: Vec<JournalLine>,
+        truncated: bool,
     },
     Policy {
         revision: u64,

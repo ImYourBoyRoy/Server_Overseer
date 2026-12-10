@@ -1,0 +1,219 @@
+{
+  "about": "Golden vectors for services::refusal_for / render / confirm_phrase (Rust) and renderRefusal / confirmPhrase (TypeScript).",
+  "refusals": [
+    {
+      "reason": "lifeline",
+      "params": {
+        "unit": "ssh.service"
+      },
+      "override": false,
+      "text": "ssh.service cannot be controlled from here. This is remote access to the host: stopping it would lock you out."
+    },
+    {
+      "reason": "lifeline",
+      "params": {
+        "unit": "ssh.service"
+      },
+      "override": true,
+      "text": "ssh.service cannot be changed from here. This is remote access to the host: stopping it would lock you out."
+    },
+    {
+      "reason": "self",
+      "params": {
+        "unit": "overseerd.service"
+      },
+      "override": false,
+      "text": "overseerd.service cannot be controlled from here. This is Server Overseer itself."
+    },
+    {
+      "reason": "warn_docker",
+      "params": {
+        "unit": "docker.service"
+      },
+      "override": false,
+      "text": "Stopping or restarting Docker stops every container on this host."
+    },
+    {
+      "reason": "reserved_port",
+      "params": {
+        "unit": "x.service",
+        "via": "9106"
+      },
+      "override": false,
+      "text": "x.service cannot be controlled from here. It serves port 9106, which is reserved for another project."
+    },
+    {
+      "reason": "via_alias",
+      "params": {
+        "unit": "foo.service",
+        "via": "ssh.service"
+      },
+      "override": false,
+      "text": "foo.service cannot be controlled from here. foo.service is another name for ssh.service, which is protected."
+    },
+    {
+      "reason": "via_trigger",
+      "params": {
+        "unit": "x.socket",
+        "via": "ssh.service"
+      },
+      "override": false,
+      "text": "x.socket cannot be controlled from here. x.socket starts, or is started by, ssh.service, which is protected."
+    },
+    {
+      "reason": "via_dependents",
+      "params": {
+        "unit": "cups.service",
+        "via": "overseerd.service"
+      },
+      "override": false,
+      "text": "cups.service cannot be controlled from here. Stopping cups.service would also stop overseerd.service, which is protected."
+    },
+    {
+      "reason": "via_dependents_limit",
+      "params": {
+        "unit": "cups.service"
+      },
+      "override": false,
+      "text": "cups.service cannot be controlled from here. Too many units depend on cups.service to check them all, so it is not changed from here."
+    },
+    {
+      "reason": "required_service",
+      "params": {
+        "unit": "docker.service"
+      },
+      "override": false,
+      "text": "This host's update rules require docker.service to be running. Stopping or disabling it makes the next update report a failed health check."
+    },
+    {
+      "reason": "no_such_unit",
+      "params": {
+        "unit": "nope.service"
+      },
+      "override": false,
+      "text": "nope.service does not exist on this host."
+    },
+    {
+      "reason": "masked",
+      "params": {
+        "unit": "m.service"
+      },
+      "override": false,
+      "text": "m.service is masked, so it cannot be started or enabled. Unmasking is done on the host itself."
+    },
+    {
+      "reason": "template",
+      "params": {
+        "unit": "a@.service",
+        "example": "a@1.service"
+      },
+      "override": false,
+      "text": "a@.service is a template. Name an instance, like a@1.service."
+    },
+    {
+      "reason": "transient",
+      "params": {
+        "unit": "t.service"
+      },
+      "override": false,
+      "text": "t.service is a temporary unit with no unit file, so it cannot be enabled, disabled or edited."
+    },
+    {
+      "reason": "static",
+      "params": {
+        "unit": "s.service"
+      },
+      "override": false,
+      "text": "s.service has no install section, so it cannot be enabled or disabled. It starts when something else needs it."
+    },
+    {
+      "reason": "cannot_reload",
+      "params": {
+        "unit": "c.service"
+      },
+      "override": false,
+      "text": "c.service does not support reload. Use restart instead."
+    },
+    {
+      "reason": "job_running",
+      "params": {},
+      "override": false,
+      "text": "A job is already running on this host. Wait for it to finish, or stop it."
+    },
+    {
+      "reason": "run_locked",
+      "params": {
+        "message": "update-clean holds the lock"
+      },
+      "override": false,
+      "text": "An update run is in progress (update-clean holds the lock). Wait for it to finish."
+    },
+    {
+      "reason": "busy_rule",
+      "params": {
+        "items": "a backup"
+      },
+      "override": false,
+      "text": "blocked by this host's rule while it is busy: a backup. Wait for it to finish, or change the rule."
+    },
+    {
+      "reason": "collateral",
+      "params": {
+        "unit": "cups.service",
+        "via": "ssh.service"
+      },
+      "override": false,
+      "text": "Stopping cups.service also stopped ssh.service. ssh.service was started again."
+    },
+    {
+      "reason": "old_daemon",
+      "params": {
+        "feature": "services/1"
+      },
+      "override": false,
+      "text": "This host's Overseer is older than this command (services/1 is missing). Update it, then try again."
+    },
+    {
+      "reason": "required_service",
+      "params": {},
+      "override": false,
+      "text": "This host's update rules require {unit} to be running. Stopping or disabling it makes the next update report a failed health check."
+    }
+  ],
+  "phrases": [
+    {
+      "action": "restart",
+      "unit": "ssh.service",
+      "host": "builder",
+      "phrase": "restart ssh.service on builder"
+    }
+  ],
+  "renders": [
+    {
+      "template": "a {b} c {b}",
+      "params": {
+        "b": "x"
+      },
+      "text": "a x c x"
+    },
+    {
+      "template": "{missing} stays",
+      "params": {},
+      "text": "{missing} stays"
+    },
+    {
+      "template": "{ not a name} and {}",
+      "params": {
+        "x": "1"
+      },
+      "text": "{ not a name} and {}"
+    },
+    {
+      "template": "unclosed {unit",
+      "params": {
+        "unit": "u"
+      },
+      "text": "unclosed {unit"
+    }
+  ]
+}

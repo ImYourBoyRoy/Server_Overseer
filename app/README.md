@@ -92,8 +92,16 @@ for a password, and the UI can only probe ids that exist in the inventory.
   `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. The sudo password is typed
   once, sent only to `sudo` on the server on stdin, never stored or logged (tested with a recording stand-in
   for ssh that checks where the password goes). Uninstall and "Remove from Overseer" are there too.
-- **Services (needs the daemon):** start, stop, restart, enable, disable. Protected units (SSH, networking,
-  the fan controller, Overseer itself) are refused by the daemon, and units like Docker ask for the name typed.
+- **Services (needs the daemon, S0/S1 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
+  Services tab lists every service, timer, socket and path (search, state chips with counts, Needs restart / Has override /
+  Protected, kind, boot setting, grouping), with one-click Clear failure on a failed unit and an action menu that shows why an
+  action is unavailable. A row opens a drawer: About, the unit file (read-only), the journal (50 lines, up to 200, "Only
+  problems"; shown as plain text, labelled as data) and Settings (the allow-listed override editor). Actions are start, stop,
+  restart, reload, reset-failed, enable, disable; the words, the protection reasons and the filter rules come from
+  `src/lib/generated/service-table.json` (written by `scripts/gen-service-table.sh` from the daemon crates; `cargo test -p overseer-proto` fails if it
+  is stale), so there is no protection table in the app. Protected units (SSH, networking, the fan controller, Overseer itself)
+  are refused by the daemon, and units like Docker ask for the name typed. A daemon older than `services/1` gets today's list and
+  a one-line note.
 
 ## Run it
 

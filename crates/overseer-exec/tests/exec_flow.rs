@@ -13,6 +13,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 const APT: &str = include_str!("fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("fixtures/fake-dpkg.sh");
+const JOURNALCTL: &str = include_str!("fixtures/fake-journalctl.sh");
 const APT_MARK: &str = include_str!("fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("fixtures/fake-ps.sh");
 const WHO: &str = include_str!("fixtures/fake-who.sh");
@@ -101,6 +102,9 @@ async fn rig_full(conf: &str, grace: Duration, uids: Option<Vec<u32>>, settings_
         zoneinfo_dir: dir.path().join("no-zoneinfo"),
         host_zone: Some("America/Chicago".into()),
         settings_limits,
+        journalctl: script(dir.path(), "fake-journalctl.sh", JOURNALCTL),
+        proc_dir: dir.path().join("proc"),
+        uptime_path: dir.path().join("uptime"),
     };
     let listener = bind(&cfg).unwrap();
     let socket = cfg.socket.clone();
@@ -2347,4 +2351,375 @@ async fn a_second_settings_change_is_refused_while_one_runs_and_accepted_when_it
     let (code, _) = c.err(Operation::SetUpdateSettings { expect_revision: info.revision, settings: UpdateSettings::default() }).await;
     assert_eq!(code, ErrorCode::Stale);
     c.ok(Operation::SetUpdateSettings { expect_revision: after.revision, settings: UpdateSettings::default() }).await;
+}
+
+// ---- the service manager (S0 reads, S1 actions): docs/SERVICES_MANAGER.md ------------------------------------------------
+
+mod service_manager {
+    use super::*;
+    use overseer_proto::services::{Params, ReasonCode, StateFilter, UnitKind, UnitRow, refusal_for};
+
+    async fn list(c: &mut Client, filter: UnitFilter) -> (Vec<UnitRow>, u32, bool, Vec<String>) {
+        match c.ok(Operation::ListUnits { filter }).await {
+            Reply::Units { units, total, truncated, notes, .. } => (units, total, truncated, notes),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn sentence(code: ReasonCode, unit: &str, via: Option<&str>) -> String {
+        let p = Params::new().with("unit", unit).with("via", via.unwrap_or(""));
+        refusal_for(code, &p, false)
+    }
+
+    fn put(r: &Rig, rel: &str, text: &str) {
+        let path = r.dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    async fn run(c: &mut Client, name: &str, action: ServiceAction) -> JobRecord {
+        let id = c.job(Operation::ServiceControl { unit: unit(name), action }).await;
+        c.finished(&id).await
+    }
+
+    async fn refused(c: &mut Client, name: &str, action: ServiceAction) -> String {
+        let (code, msg) = c.err(Operation::ServiceControl { unit: unit(name), action }).await;
+        assert_eq!(code, ErrorCode::Refused, "{name}: {msg}");
+        msg
+    }
+
+    #[tokio::test]
+    async fn the_list_is_two_systemctl_calls_and_each_row_says_what_may_be_done() {
+        let r = rig("").await;
+        put(
+            &r,
+            "unit-files.txt",
+            "cups.service enabled -\nsmbd.service enabled -\napt-daily.timer enabled -\nspare.service disabled -\nipmidrv.service alias -\nnftables.service disabled -\nsystemd-fsck@.service static -\n",
+        );
+        let mut c = Client::connect(&r.socket).await;
+        let (rows, total, truncated, notes) = list(&mut c, UnitFilter::default()).await;
+        assert!(!truncated && notes.is_empty(), "{notes:?}");
+        assert_eq!(total as usize, rows.len());
+        assert_eq!(r.calls().lines().filter(|l| l.starts_with("systemctl")).count(), 2, "{}", r.calls());
+        assert!(r.calls().contains("show") && r.calls().contains("list-unit-files"), "{}", r.calls());
+        let by = |n: &str| {
+            rows.iter()
+                .find(|u| u.name == n)
+                .unwrap_or_else(|| panic!("{n} missing from {:?}", rows.iter().map(|u| &u.name).collect::<Vec<_>>()))
+        };
+        let cups = by("cups.service");
+        assert_eq!((cups.kind, cups.active.as_str(), cups.enablement.as_str()), (UnitKind::Service, "active", "enabled"));
+        assert!(cups.allowed.contains(&ServiceAction::Restart) && cups.protection.is_none());
+        // a unit file that was never loaded is still listed, from list-unit-files
+        let spare = by("spare.service");
+        assert_eq!((spare.active.as_str(), spare.enablement.as_str()), ("inactive", "disabled"));
+        assert_eq!(by("apt-daily.timer").kind, UnitKind::Timer);
+        // ufw-like and ipmi units are out of scope: listed, carrying a blocked note and no stop/restart
+        let nft = by("nftables.service");
+        assert!(nft.protection.as_ref().is_some_and(|n| n.level == ProtectionLevel::Blocked));
+        assert!(!nft.allowed.contains(&ServiceAction::Restart) && !nft.allowed.contains(&ServiceAction::Stop));
+        assert!(by("ipmidrv.service").protection.is_some(), "an alias state must not panic and stays protected");
+        // reading is not a job and records nothing
+        let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+        assert!(jobs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_list_filters_by_kind_state_text_and_protection_and_handles_odd_values() {
+        let r = rig("NOT_SET_MEMORY=1\nINACTIVE=cups.service\n").await;
+        put(&r, "uptime", "7200.50 14000.00\n");
+        let mut c = Client::connect(&r.socket).await;
+        let only = |f: UnitFilter| async { f };
+        let _ = only;
+        let (timers, ..) = list(&mut c, UnitFilter { kinds: vec![UnitKind::Timer], ..Default::default() }).await;
+        assert!(!timers.is_empty() && timers.iter().all(|u| u.kind == UnitKind::Timer));
+        let (failed, ..) = list(&mut c, UnitFilter { state: StateFilter::Failed, ..Default::default() }).await;
+        assert_eq!(failed.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), vec!["cups.service"]);
+        assert!(failed[0].failed && failed[0].result == "exit-code");
+        let (found, ..) = list(&mut c, UnitFilter { query: "SMB".into(), ..Default::default() }).await;
+        assert_eq!(found.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), vec!["smbd.service"]);
+        let (warned, ..) = list(&mut c, UnitFilter { protected: true, ..Default::default() }).await;
+        assert!(warned.iter().all(|u| u.protection.is_some()) && warned.iter().any(|u| u.name == "smbd.service"));
+        // `[not set]` memory and the u64::MAX sentinel are unknown, not zero and not a panic
+        let (all, ..) = list(&mut c, UnitFilter::default()).await;
+        assert!(all.iter().all(|u| u.memory_bytes.is_none() && u.cpu_secs.is_none()));
+        // `since` is the wall-clock moment the unit went active: boot (uptime) + 3600 s monotonic
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let since = all.iter().find(|u| u.name == "smbd.service").unwrap().since.expect("since");
+        let expected = now - (7200 - 3600);
+        assert!(since.abs_diff(expected) <= 5, "{since} vs {expected}");
+    }
+
+    #[tokio::test]
+    async fn a_huge_list_is_capped_and_says_how_many_there_really_are() {
+        let r = rig("").await;
+        let mut text = String::new();
+        for i in 0..1600 {
+            text.push_str(&format!("Id=bulk{i:04}.service\nNames=bulk{i:04}.service\nLoadState=loaded\nDescription=Bulk unit {i}\nActiveState=active\nSubState=running\nUnitFileState=enabled\nFragmentPath=/lib/systemd/system/bulk{i:04}.service\nMainPID=1\nMemoryCurrent=[not set]\n\n"));
+        }
+        put(&r, "units.show", &text);
+        let mut c = Client::connect(&r.socket).await;
+        let (rows, total, truncated, _) = list(&mut c, UnitFilter { limit: 1500, ..Default::default() }).await;
+        assert_eq!(total, 1600);
+        assert!(truncated && rows.len() <= 1500 && !rows.is_empty());
+        let (rows, total, truncated, _) = list(&mut c, UnitFilter::default()).await;
+        assert!(truncated && rows.len() == 500 && total == 1600, "{} {total}", rows.len());
+    }
+
+    #[tokio::test]
+    async fn needs_restart_comes_from_the_verdict_and_a_failure_to_read_it_is_a_note() {
+        let r = rig("ACTION=services\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let (rows, _, _, notes) = list(&mut c, UnitFilter { restart_flags: true, ..Default::default() }).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        let flagged: Vec<&str> = rows.iter().filter(|u| u.needs_restart == Some(true)).map(|u| u.name.as_str()).collect();
+        assert!(flagged.contains(&"smbd.service"), "{flagged:?}");
+        let (only, ..) = list(&mut c, UnitFilter { needs_restart: true, ..Default::default() }).await;
+        assert!(only.iter().all(|u| u.needs_restart == Some(true)) && only.len() == flagged.len());
+        // without the flag the verdict is not read at all
+        let (plain, ..) = list(&mut c, UnitFilter::default()).await;
+        assert!(plain.iter().all(|u| u.needs_restart.is_none()));
+        // a broken policy file makes the verdict unreadable: the list still answers, with a note
+        r.conf("ACTION=services\nPOLICY='frobnicate'\n");
+        let (rows, _, _, notes) = list(&mut c, UnitFilter { restart_flags: true, ..Default::default() }).await;
+        assert!(!rows.is_empty() && !notes.is_empty(), "{notes:?}");
+        assert!(rows.iter().all(|u| u.needs_restart.is_none()));
+    }
+
+    #[tokio::test]
+    async fn the_journal_is_cleaned_redacted_capped_and_needs_no_job() {
+        let r = rig("STEPS=100\nDELAY=0.2\n").await;
+        let line = |ts: u64, prio: u8, msg: serde_json::Value| {
+            serde_json::json!({"__REALTIME_TIMESTAMP": (ts * 1_000_000).to_string(), "PRIORITY": prio.to_string(), "SYSLOG_IDENTIFIER": "cupsd", "_PID": "42", "MESSAGE": msg}).to_string()
+        };
+        let long = "x".repeat(900);
+        let journal = [
+            line(1000, 6, "started \u{1b}[31mred\u{1b}[0m and ok".into()),
+            line(1001, 3, "login with password=hunter2 and token: abcd1234 failed".into()),
+            line(1002, 4, "two\nlines here".into()),
+            line(1003, 6, serde_json::json!([1, 2, 3, 4])),
+            line(1004, 6, long.into()),
+        ]
+        .join("\n");
+        put(&r, "journal/cups.service.jsonl", &format!("{journal}\n"));
+        let mut c = Client::connect(&r.socket).await;
+        // reads work while a job runs and while the queue is held
+        let busy = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+        let Reply::Journal { lines, truncated, .. } =
+            c.ok(Operation::ReadJournal { unit: unit("cups.service"), lines: 0, errors_only: false }).await
+        else {
+            panic!()
+        };
+        assert!(!truncated && lines.len() == 5);
+        assert_eq!(lines[0].text, "started [31mred[0m and ok");
+        assert!(!lines[0].text.contains('\u{1b}'));
+        assert!(
+            lines[1].text.contains("password=[redacted]")
+                && lines[1].text.contains("token: [redacted]")
+                && !lines[1].text.contains("hunter2")
+                && !lines[1].text.contains("abcd1234"),
+            "{}",
+            lines[1].text
+        );
+        assert_eq!(lines[2].text, "two / lines here");
+        assert_eq!(lines[3].text, "[binary data, 4 bytes]");
+        assert_eq!(lines[4].text.chars().count(), 500);
+        assert_eq!((lines[1].prio, lines[1].who.as_str(), lines[1].at), (3, "cupsd[42]", 1001));
+        c.ok(Operation::Interrupt {}).await;
+        c.finished(&busy).await;
+        c.ok(Operation::Hold {}).await;
+        let Reply::Journal { lines, .. } = c.ok(Operation::ReadJournal { unit: unit("cups.service"), lines: 2, errors_only: false }).await
+        else {
+            panic!()
+        };
+        assert_eq!(lines.len(), 2);
+        let Reply::Journal { lines, .. } = c.ok(Operation::ReadJournal { unit: unit("cups.service"), lines: 50, errors_only: true }).await
+        else {
+            panic!()
+        };
+        assert!(lines.iter().all(|l| l.prio <= 4) && lines.len() == 2);
+        assert!(r.calls().contains("journalctl --no-pager -o json -u cups.service -n 50 -p warning"), "{}", r.calls());
+        // a journal that cannot be read is Unavailable with the reason, not a crash; too many lines is invalid
+        r.conf("JOURNAL_FAIL=cups.service\n");
+        assert_eq!(
+            c.err(Operation::ReadJournal { unit: unit("cups.service"), lines: 10, errors_only: false }).await.0,
+            ErrorCode::Unavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn a_unit_reads_back_with_what_may_be_done_to_it() {
+        let r = rig("ALIAS=sshd.service:ssh.service\nREQUIRED_BY=cups.service:ssh.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let info = unit_info(&mut c, "cups.service").await;
+        assert_eq!(info.kind, Some(UnitKind::Service));
+        assert!(info.main_pid.is_some() && info.memory_bytes == Some(1_048_576) && info.cpu_secs == Some(5));
+        assert!(info.can_reload && !info.template && !info.transient);
+        assert_eq!(info.actions.len(), ActionKey::ALL.len());
+        let state = |i: &UnitInfo, k: ActionKey| i.actions.iter().find(|a| a.action == k).cloned().unwrap();
+        assert!(state(&info, ActionKey::Start).allowed && state(&info, ActionKey::Reload).allowed);
+        // a unit that a lifeline requires may not be stopped or restarted, and the reason names the lifeline
+        let stop = state(&info, ActionKey::Stop);
+        assert!(!stop.allowed && stop.reason == Some(ReasonCode::ViaDependents) && stop.via.as_deref() == Some("ssh.service"), "{stop:?}");
+        assert!(!state(&info, ActionKey::Restart).allowed);
+        let ssh = unit_info(&mut c, "ssh.service").await;
+        assert!(ssh.protection.as_ref().is_some_and(|n| n.level == ProtectionLevel::Blocked));
+        assert!(ssh.actions.iter().filter(|a| matches!(a.action, ActionKey::Stop | ActionKey::Restart)).all(|a| !a.allowed));
+        let alias = unit_info(&mut c, "sshd.service").await;
+        assert!(alias.aliases.contains(&"ssh.service".to_string()));
+    }
+
+    #[tokio::test]
+    async fn every_route_to_a_protected_unit_is_refused_with_the_same_words_and_no_job() {
+        let r = rig("ALIAS=mydaemon.service:ssh.service\nTRIGGERS=ssh-alt.socket:ssh.service\nREQUIRED_BY=cups.service:ssh.service\nREQUIRED_BY=nmbd.service:ssh-alt.socket\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        // by name, with case and a template instance
+        assert_eq!(refused(&mut c, "SSH.service", ServiceAction::Stop).await, sentence(ReasonCode::Lifeline, "SSH.service", None));
+        assert!(refused(&mut c, "ssh@x.service", ServiceAction::Restart).await.contains("cannot be controlled from here"));
+        // by alias (the unit's Id is a protected one)
+        let m = refused(&mut c, "mydaemon.service", ServiceAction::Restart).await;
+        assert_eq!(m, sentence(ReasonCode::ViaAlias, "mydaemon.service", Some("ssh.service")));
+        // by trigger (one hop)
+        let m = refused(&mut c, "ssh-alt.socket", ServiceAction::Stop).await;
+        assert_eq!(m, sentence(ReasonCode::ViaTrigger, "ssh-alt.socket", Some("ssh.service")));
+        // by dependents: stopping or restarting cups would take ssh down with it, but starting it harms nothing
+        let m = refused(&mut c, "cups.service", ServiceAction::Stop).await;
+        assert_eq!(m, sentence(ReasonCode::ViaDependents, "cups.service", Some("ssh.service")));
+        refused(&mut c, "cups.service", ServiceAction::Restart).await;
+        refused(&mut c, "cups.service", ServiceAction::DisableNow).await;
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Start).await.state, JobState::Ok);
+        // no refusal created a job or ran a verb
+        let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert!(!r.calls().contains("systemctl stop") && !r.calls().contains("systemctl restart"), "{}", r.calls());
+    }
+
+    #[tokio::test]
+    async fn the_verb_runs_on_the_canonical_id_and_checks_the_result() {
+        let r = rig("ALIAS=cupsd.service:cups.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "cupsd.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        assert!(
+            r.calls().contains("systemctl restart -- cups.service") && !r.calls().contains("restart -- cupsd.service"),
+            "{}",
+            r.calls()
+        );
+        let log = c.log(&rec.id, 0).await.lines.join("\n");
+        assert!(log.contains("cupsd.service is now active (running), enabled at boot."), "{log}");
+        // stop then start: the state really changes, and the post-condition is read back
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Stop).await.state, JobState::Ok);
+        assert_eq!(unit_info(&mut c, "cups.service").await.active, "inactive");
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Start).await.state, JobState::Ok);
+        assert_eq!(unit_info(&mut c, "cups.service").await.active, "active");
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Disable).await.state, JobState::Ok);
+        assert_eq!(unit_info(&mut c, "cups.service").await.enabled, "disabled");
+        // a unit that does not come up fails the job and says what was wanted
+        r.conf("START_FAILS=cups.service\nALIAS=cupsd.service:cups.service\n");
+        let rec = run(&mut c, "cups.service", ServiceAction::Start).await;
+        assert_eq!(rec.state, JobState::Failed);
+        assert!(rec.note.as_deref().unwrap_or("").contains("did not reach the wanted state"), "{rec:?}");
+        // a failed verb is a failed job, with the systemd message
+        r.conf("FAIL_VERB=restart:cups.service\n");
+        let rec = run(&mut c, "cups.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed);
+    }
+
+    #[tokio::test]
+    async fn reload_reset_failed_and_structural_refusals() {
+        let r =
+            rig("NO_RELOAD=smbd.service\nINACTIVE=nmbd.service\nMASKED=ollama.service\nTRANSIENT=run-u1.service\nMISSING=ghost.service\n")
+                .await;
+        let mut c = Client::connect(&r.socket).await;
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Reload).await.state, JobState::Ok);
+        assert!(r.calls().contains("systemctl reload -- cups.service"));
+        assert_eq!(refused(&mut c, "smbd.service", ServiceAction::Reload).await, sentence(ReasonCode::CannotReload, "smbd.service", None));
+        // reset-failed clears a failed unit and leaves the rest alone
+        assert_eq!(unit_info(&mut c, "nmbd.service").await.active, "failed");
+        assert_eq!(run(&mut c, "nmbd.service", ServiceAction::ResetFailed).await.state, JobState::Ok);
+        assert_eq!(unit_info(&mut c, "nmbd.service").await.active, "inactive");
+        assert_eq!(refused(&mut c, "ollama.service", ServiceAction::Start).await, sentence(ReasonCode::Masked, "ollama.service", None));
+        assert_eq!(refused(&mut c, "run-u1.service", ServiceAction::Enable).await, sentence(ReasonCode::Transient, "run-u1.service", None));
+        assert_eq!(refused(&mut c, "ghost.service", ServiceAction::Start).await, sentence(ReasonCode::NoSuchUnit, "ghost.service", None));
+        assert!(refused(&mut c, "app@.service", ServiceAction::Start).await.contains("app@"), "a template needs an instance");
+    }
+
+    #[tokio::test]
+    async fn a_unit_that_listens_on_a_reserved_port_is_refused_for_stop_and_restart() {
+        let r = rig("").await;
+        // 0x2391 = 9105; state 0A = LISTEN; inode 4242 is held by pid 777, which lives in cups.service's cgroup
+        put(
+            &r,
+            "proc/net/tcp",
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:2391 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4242 1 0000 100 0 0 10 0\n",
+        );
+        put(&r, "proc/777/cgroup", "0::/system.slice/cups.service\n");
+        std::fs::create_dir_all(r.dir.path().join("proc/777/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", r.dir.path().join("proc/777/fd/3")).unwrap();
+        let mut c = Client::connect(&r.socket).await;
+        let m = refused(&mut c, "cups.service", ServiceAction::Restart).await;
+        assert!(m.contains("9105"), "{m}");
+        refused(&mut c, "cups.service", ServiceAction::Stop).await;
+        // a unit in another cgroup is untouched by it
+        assert_eq!(run(&mut c, "smbd.service", ServiceAction::Restart).await.state, JobState::Ok);
+        // blocked is blocked for every verb, as it always was; the read still shows why
+        refused(&mut c, "cups.service", ServiceAction::Start).await;
+        let info = unit_info(&mut c, "cups.service").await;
+        assert_eq!(info.protection.as_ref().map(|n| n.reason), Some(ReasonCode::ReservedPort));
+    }
+
+    #[tokio::test]
+    async fn collateral_damage_to_a_lifeline_is_repaired_and_fails_the_job() {
+        let r = rig("STOPS=cups.service:dbus.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "cups.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+        let log = c.log(&rec.id, 0).await.lines.join("\n");
+        assert!(log.contains("dbus.service") && log.contains("starting it again"), "{log}");
+        assert!(r.calls().contains("systemctl start -- dbus.service"), "{}", r.calls());
+        assert_eq!(unit_info(&mut c, "dbus.service").await.active, "active");
+    }
+
+    #[tokio::test]
+    async fn a_restart_goes_through_the_same_pipeline_as_the_verdict_restart() {
+        // busy rules and the queue hold, as for every job
+        let r = rig("STEPS=100\nDELAY=0.2\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let running = c.job(Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }).await;
+        assert_eq!(
+            c.err(Operation::ServiceControl { unit: unit("cups.service"), action: ServiceAction::Restart }).await.0,
+            ErrorCode::Busy
+        );
+        c.ok(Operation::Interrupt {}).await;
+        c.finished(&running).await;
+        // the run lock: while another run holds it, a restart is refused and leaves no job
+        let held = overseer_engine::lock::acquire(&r.dir.path().join("run.lock")).expect("the test takes the run lock");
+        let (code, _) = c.err(Operation::ServiceControl { unit: unit("cups.service"), action: ServiceAction::Restart }).await;
+        assert_eq!(code, ErrorCode::Busy);
+        drop(held);
+        // require-service: a unit that was running and is not afterwards fails the job (the same re-check)
+        let r = rig("POLICY='require-service smbd.service'\nSTOPS=cups.service:smbd.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "cups.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed);
+        assert!(rec.note.as_deref().unwrap_or("").contains("smbd.service was running before the restart"), "{rec:?}");
+    }
+
+    #[tokio::test]
+    async fn restarting_docker_stops_the_containers_first_when_the_policy_says_so_and_starts_them_again() {
+        let r = rig("POLICY='graceful docker'\n").await;
+        put(&r, "containers_running.txt", "db\nweb\n");
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "docker.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        let calls = r.calls();
+        let stop = calls.find("docker stop").expect("containers were stopped first");
+        let restart = calls.find("systemctl restart -- docker.service").expect("then the unit");
+        assert!(stop < restart && calls.contains("docker start"), "{calls}");
+        // a stop of docker does not start the containers again: the person asked for it to stay down
+        put(&r, "containers_running.txt", "db\n");
+        let rec = run(&mut c, "docker.service", ServiceAction::Stop).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        assert_eq!(calls.matches("docker start").count(), r.calls().matches("docker start").count());
+    }
 }

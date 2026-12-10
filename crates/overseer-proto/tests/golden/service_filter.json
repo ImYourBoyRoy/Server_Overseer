@@ -1,0 +1,305 @@
+{
+  "about": "Rows and filters for UnitFilter::matches (Rust) and matchesUnit (TypeScript). Rows carry only the fields the filter reads.",
+  "rows": [
+    {
+      "name": "cups.service",
+      "kind": "service",
+      "active": "active",
+      "sub": "running",
+      "enablement": "enabled",
+      "description": "CUPS Scheduler",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "smbd.service",
+      "kind": "service",
+      "active": "active",
+      "sub": "running",
+      "enablement": "enabled",
+      "description": "Samba SMB Daemon",
+      "needs_restart": true,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "apt-daily.timer",
+      "kind": "timer",
+      "active": "active",
+      "sub": "waiting",
+      "enablement": "enabled",
+      "description": "Daily apt download activities",
+      "needs_restart": false,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "ssh.socket",
+      "kind": "socket",
+      "active": "active",
+      "sub": "listening",
+      "enablement": "enabled",
+      "description": "OpenBSD Secure Shell server socket",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": {
+        "level": "blocked",
+        "reason": "lifeline"
+      }
+    },
+    {
+      "name": "cups.path",
+      "kind": "path",
+      "active": "inactive",
+      "sub": "dead",
+      "enablement": "disabled",
+      "description": "CUPS Scheduler",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "broken.service",
+      "kind": "service",
+      "active": "failed",
+      "sub": "failed",
+      "enablement": "enabled",
+      "description": "A service that broke",
+      "needs_restart": null,
+      "has_override": true,
+      "protection": null
+    },
+    {
+      "name": "masked.service",
+      "kind": "service",
+      "active": "inactive",
+      "sub": "dead",
+      "enablement": "masked",
+      "description": "Masked on purpose",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "oneshot.service",
+      "kind": "service",
+      "active": "active",
+      "sub": "exited",
+      "enablement": "static",
+      "description": "Runs once at boot",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": null
+    },
+    {
+      "name": "runtime.service",
+      "kind": "service",
+      "active": "active",
+      "sub": "running",
+      "enablement": "enabled-runtime",
+      "description": "Enabled until reboot",
+      "needs_restart": null,
+      "has_override": false,
+      "protection": null
+    }
+  ],
+  "cases": [
+    {
+      "name": "default lists everything",
+      "filter": {},
+      "expect": [
+        "cups.service",
+        "smbd.service",
+        "apt-daily.timer",
+        "ssh.socket",
+        "cups.path",
+        "broken.service",
+        "masked.service",
+        "oneshot.service",
+        "runtime.service"
+      ]
+    },
+    {
+      "name": "kinds timer and path",
+      "filter": {
+        "kinds": [
+          "timer",
+          "path"
+        ]
+      },
+      "expect": [
+        "apt-daily.timer",
+        "cups.path"
+      ]
+    },
+    {
+      "name": "running is active with sub running",
+      "filter": {
+        "state": "running"
+      },
+      "expect": [
+        "cups.service",
+        "smbd.service",
+        "runtime.service"
+      ]
+    },
+    {
+      "name": "active includes exited and waiting",
+      "filter": {
+        "state": "active"
+      },
+      "expect": [
+        "cups.service",
+        "smbd.service",
+        "apt-daily.timer",
+        "ssh.socket",
+        "oneshot.service",
+        "runtime.service"
+      ]
+    },
+    {
+      "name": "failed",
+      "filter": {
+        "state": "failed"
+      },
+      "expect": [
+        "broken.service"
+      ]
+    },
+    {
+      "name": "inactive (stopped)",
+      "filter": {
+        "state": "inactive"
+      },
+      "expect": [
+        "cups.path",
+        "masked.service"
+      ]
+    },
+    {
+      "name": "enabled includes enabled-runtime",
+      "filter": {
+        "enablement": "enabled"
+      },
+      "expect": [
+        "cups.service",
+        "smbd.service",
+        "apt-daily.timer",
+        "ssh.socket",
+        "broken.service",
+        "runtime.service"
+      ]
+    },
+    {
+      "name": "disabled",
+      "filter": {
+        "enablement": "disabled"
+      },
+      "expect": [
+        "cups.path"
+      ]
+    },
+    {
+      "name": "masked",
+      "filter": {
+        "enablement": "masked"
+      },
+      "expect": [
+        "masked.service"
+      ]
+    },
+    {
+      "name": "static",
+      "filter": {
+        "enablement": "static"
+      },
+      "expect": [
+        "oneshot.service"
+      ]
+    },
+    {
+      "name": "query is case-insensitive over name",
+      "filter": {
+        "query": "CUPS"
+      },
+      "expect": [
+        "cups.service",
+        "cups.path"
+      ]
+    },
+    {
+      "name": "query reaches the description",
+      "filter": {
+        "query": "samba"
+      },
+      "expect": [
+        "smbd.service"
+      ]
+    },
+    {
+      "name": "query matches nothing",
+      "filter": {
+        "query": "zzz"
+      },
+      "expect": []
+    },
+    {
+      "name": "needs restart only the true ones",
+      "filter": {
+        "needs_restart": true
+      },
+      "expect": [
+        "smbd.service"
+      ]
+    },
+    {
+      "name": "overridden",
+      "filter": {
+        "overridden": true
+      },
+      "expect": [
+        "broken.service"
+      ]
+    },
+    {
+      "name": "protected",
+      "filter": {
+        "protected": true
+      },
+      "expect": [
+        "ssh.socket"
+      ]
+    },
+    {
+      "name": "combined: running services that need a restart",
+      "filter": {
+        "kinds": [
+          "service"
+        ],
+        "state": "running",
+        "needs_restart": true
+      },
+      "expect": [
+        "smbd.service"
+      ]
+    },
+    {
+      "name": "limit is not applied by matches",
+      "filter": {
+        "limit": 2
+      },
+      "expect": [
+        "cups.service",
+        "smbd.service",
+        "apt-daily.timer",
+        "ssh.socket",
+        "cups.path",
+        "broken.service",
+        "masked.service",
+        "oneshot.service",
+        "runtime.service"
+      ]
+    }
+  ]
+}

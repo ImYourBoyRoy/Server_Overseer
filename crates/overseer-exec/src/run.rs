@@ -139,6 +139,22 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// A script written moments ago can fail to start with "Text file busy" when another test forks at the same
+    /// instant (the child briefly holds the file open for writing). Retry that, and only that, in tests.
+    async fn capture_t(program: &Path, args: &[String], limit: Duration) -> Result<Captured, String> {
+        capture_with_grace_t(program, args, limit, CAPTURE_GRACE).await
+    }
+
+    async fn capture_with_grace_t(program: &Path, args: &[String], limit: Duration, grace: Duration) -> Result<Captured, String> {
+        for _ in 0..40 {
+            match capture_with_grace(program, args, limit, grace).await {
+                Err(e) if e.contains("Text file busy") => tokio::time::sleep(Duration::from_millis(25)).await,
+                other => return other,
+            }
+        }
+        capture_with_grace(program, args, limit, grace).await
+    }
+
     fn script(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("tool.sh");
         std::fs::write(&p, body).unwrap();
@@ -150,11 +166,11 @@ mod tests {
     async fn output_and_exit_code_come_back_and_a_flood_is_clipped() {
         let dir = tempfile::tempdir().unwrap();
         let tool = script(dir.path(), "#!/bin/sh\necho out; echo err >&2; exit 3\n");
-        let r = capture(&tool, &[], Duration::from_secs(10)).await.unwrap();
+        let r = capture_t(&tool, &[], Duration::from_secs(10)).await.unwrap();
         assert_eq!((r.code, r.stdout.as_str(), r.stderr.as_str()), (3, "out\n", "err\n"));
         // More than the cap is read and thrown away, not buffered and not left blocking the program.
         let flood = script(dir.path(), "#!/bin/sh\nhead -c 6000000 /dev/zero | tr '\\0' 'x'\n");
-        let r = capture(&flood, &[], Duration::from_secs(30)).await.unwrap();
+        let r = capture_t(&flood, &[], Duration::from_secs(30)).await.unwrap();
         assert_eq!((r.code, r.stdout.len()), (0, MAX_CAPTURE_BYTES));
     }
 
@@ -166,7 +182,7 @@ mod tests {
         // Polite: leaves on SIGINT, so the caller sees that it was asked, not killed.
         let polite =
             script(dir.path(), &format!("#!/bin/sh\ntrap 'touch {}; exit 130' INT\nwhile :; do sleep 0.05; done\n", marker.display()));
-        let e = capture_with_grace(&polite, &[], Duration::from_millis(200), Duration::from_secs(5)).await.unwrap_err();
+        let e = capture_with_grace_t(&polite, &[], Duration::from_millis(200), Duration::from_secs(5)).await.unwrap_err();
         assert!(e.contains("was asked to stop"), "{e}");
         assert!(marker.exists(), "it was sent SIGINT");
         // Stubborn: ignores SIGINT and SIGTERM, so it is left running (and still alive afterwards), not killed.
@@ -178,7 +194,7 @@ mod tests {
                 pidfile.display()
             ),
         );
-        let e = capture_with_grace(&stubborn, &[], Duration::from_millis(300), Duration::from_millis(300)).await.unwrap_err();
+        let e = capture_with_grace_t(&stubborn, &[], Duration::from_millis(300), Duration::from_millis(300)).await.unwrap_err();
         assert!(e.contains("left running"), "{e}");
         let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
         assert!(Path::new(&format!("/proc/{pid}")).exists(), "the stubborn command is still running: nothing killed it");

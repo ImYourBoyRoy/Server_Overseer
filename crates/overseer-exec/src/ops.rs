@@ -4,6 +4,7 @@
 mod accounts;
 mod restart;
 mod schedule;
+mod services;
 mod settings;
 mod tasks;
 
@@ -13,9 +14,8 @@ use crate::store::{self, JobStore};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use overseer_proto::{
-    ApplyScope, ControllableUnit, ErrorCode, JobId, JobLogChunk, JobRecord, JobState, MAX_UNIT_TEXT, OVERRIDE_MARK, Operation, PackageName,
-    ProtectionLevel, Reply, RunOptions, ServiceAction, StatusInfo, UnitInfo, UnitSetting, allowed_settings, parse_override, protection,
-    render_override, verdict_id,
+    ApplyScope, ControllableUnit, ErrorCode, JobId, JobLogChunk, JobRecord, JobState, OVERRIDE_MARK, Operation, PackageName, Reply,
+    RunOptions, StatusInfo, UnitSetting, render_override, verdict_id,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -140,7 +140,9 @@ impl Executor {
                 Ok(Reply::Done)
             }
             Operation::Interrupt {} => self.interrupt(),
-            Operation::ServiceControl { unit, action } => self.service_control(who, unit, action),
+            Operation::ServiceControl { unit, action } => self.service_control(who, unit, action).await,
+            Operation::ListUnits { filter } => self.list_units(filter).await,
+            Operation::ReadJournal { unit, lines, errors_only } => self.read_journal(&unit, lines, errors_only).await,
             Operation::ReadUnit { unit } => Ok(Reply::Unit { unit: Box::new(self.read_unit(&unit).await?) }),
             Operation::SetOverride { unit, settings } => self.set_override(&unit, &settings).await,
             Operation::RemoveOverride { unit } => self.remove_override(&unit).await,
@@ -167,7 +169,7 @@ impl Executor {
             held: self.store.held(),
             running,
             account: self.account_info().map(Box::new),
-            features: vec!["schedule-preview/1".to_string()],
+            features: overseer_proto::FEATURES.iter().map(|f| (*f).to_string()).collect(),
         }
     }
 
@@ -586,23 +588,6 @@ impl Executor {
         })
     }
 
-    /// One systemd verb on one unit. The blocklist is enforced here, so no client can bypass it.
-    fn service_control(self: &Arc<Self>, who: &str, unit: ControllableUnit, action: ServiceAction) -> Result<Reply, Failure> {
-        if let Some(p) = protection(unit.as_str())
-            && p.level == ProtectionLevel::Blocked
-        {
-            return Err(fail(ErrorCode::Refused, format!("{unit} cannot be controlled from here. {}", p.text)));
-        }
-        let id = self.begin(who, Operation::ServiceControl { unit: unit.clone(), action }.summary())?;
-        let step = Step {
-            program: self.cfg.systemctl.clone(),
-            args: vec![action.verb().to_string(), "--".to_string(), unit.to_string()],
-            ok_codes: vec![0],
-            label: format!("systemctl {} {unit}", action.verb()),
-        };
-        Ok(self.start(id, vec![step]))
-    }
-
     // ---- reading and overriding units -----------------------------------------------------------
 
     fn override_path(&self, unit: &ControllableUnit) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -611,107 +596,8 @@ impl Executor {
         (dir, file)
     }
 
-    /// What a service or timer is, as systemd itself reports it. Read-only; works for protected units too,
-    /// because looking is harmless.
-    async fn read_unit(&self, unit: &ControllableUnit) -> Result<UnitInfo, Failure> {
-        const PROPS: &[&str] = &[
-            "LoadState",
-            "Description",
-            "ActiveState",
-            "SubState",
-            "UnitFileState",
-            "FragmentPath",
-            "DropInPaths",
-            "Documentation",
-            "Triggers",
-            "TriggeredBy",
-            "ActiveEnterTimestamp",
-        ];
-        let mut args: Vec<String> = vec!["show".into(), "--no-pager".into()];
-        for p in PROPS {
-            args.push("-p".into());
-            args.push((*p).into());
-        }
-        args.push("--".into());
-        args.push(unit.to_string());
-        let shown = run::capture(&self.cfg.systemctl, &args, Duration::from_secs(15)).await.map_err(|e| fail(ErrorCode::Unavailable, e))?;
-        let prop = |key: &str| -> String {
-            shown.stdout.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("").trim().to_string()
-        };
-        let words = |key: &str| -> Vec<String> { prop(key).split_whitespace().map(String::from).collect() };
-        if shown.code != 0 || prop("LoadState") == "not-found" {
-            return Err(fail(ErrorCode::Refused, format!("{unit} does not exist on this host")));
-        }
-        let cat =
-            run::capture(&self.cfg.systemctl, &["cat".into(), "--no-pager".into(), "--".into(), unit.to_string()], Duration::from_secs(15))
-                .await
-                .map_err(|e| fail(ErrorCode::Unavailable, e))?;
-        let (mut text, mut clipped) = (if cat.code == 0 { cat.stdout } else { String::new() }, false);
-        if text.len() > MAX_UNIT_TEXT {
-            let mut cut = MAX_UNIT_TEXT;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text.truncate(cut);
-            clipped = true;
-        }
-        // Who owns the file: a read-only `dpkg -S`. Not finding an owner is an answer, not an error.
-        let fragment = prop("FragmentPath");
-        let package = if fragment.is_empty() {
-            String::new()
-        } else {
-            match run::capture(&self.cfg.dpkg, &["-S".into(), "--".into(), fragment.clone()], Duration::from_secs(10)).await {
-                Ok(o) if o.code == 0 => {
-                    o.stdout.lines().next().and_then(|l| l.split_once(": ")).map(|(p, _)| p.trim().to_string()).unwrap_or_default()
-                }
-                _ => String::new(),
-            }
-        };
-        let (_, file) = self.override_path(unit);
-        let ours = std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file()).and_then(|_| std::fs::read_to_string(&file).ok());
-        let (override_settings, mut foreign) = ours.as_deref().map(parse_override).unwrap_or_default();
-        let mine = ours.as_deref().is_none_or(|t| t.starts_with(OVERRIDE_MARK));
-        foreign |= !mine;
-        let (editable, edit_note) = if let Some(p) = protection(unit.as_str()).filter(|p| p.level == ProtectionLevel::Blocked) {
-            (false, format!("Protected: {}", p.text))
-        } else if fragment.is_empty() {
-            (false, "This unit is generated or temporary, so there is no unit file to override.".to_string())
-        } else if !mine {
-            (false, "A drop-in named overseer.conf already exists that this tool did not write, so it will not replace it.".to_string())
-        } else {
-            (true, String::new())
-        };
-        Ok(UnitInfo {
-            name: unit.to_string(),
-            description: prop("Description"),
-            active: prop("ActiveState"),
-            sub: prop("SubState"),
-            enabled: prop("UnitFileState"),
-            fragment_path: fragment,
-            package,
-            dropins: words("DropInPaths"),
-            documentation: words("Documentation"),
-            triggers: words("Triggers"),
-            triggered_by: words("TriggeredBy"),
-            since: prop("ActiveEnterTimestamp"),
-            text,
-            text_clipped: clipped,
-            override_path: file.display().to_string(),
-            override_settings,
-            override_foreign: foreign,
-            editable,
-            edit_note,
-            allowed: allowed_settings(unit.as_str()),
-        })
-    }
-
     /// An override is a change to the machine: not while an update runs, and never to a protected unit.
-    fn guard_edit(&self, unit: &ControllableUnit) -> Result<(), Failure> {
-        if let Some(p) = protection(unit.as_str())
-            && p.level == ProtectionLevel::Blocked
-        {
-            return Err(fail(ErrorCode::Refused, format!("{unit} cannot be changed from here. {}", p.text)));
-        }
+    fn guard_edit(&self, _unit: &ControllableUnit) -> Result<(), Failure> {
         let inner = lock(&self.inner);
         if inner.draining {
             return Err(fail(ErrorCode::Unavailable, "the executor is shutting down"));
@@ -762,6 +648,7 @@ impl Executor {
     async fn set_override(&self, unit: &ControllableUnit, settings: &[UnitSetting]) -> Result<Reply, Failure> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+        self.protection_gate(unit).await?;
         self.guard_edit(unit)?;
         let before = self.read_unit(unit).await?; // also proves the unit exists
         if before.fragment_path.is_empty() {
@@ -795,6 +682,7 @@ impl Executor {
     }
 
     async fn remove_override(&self, unit: &ControllableUnit) -> Result<Reply, Failure> {
+        self.protection_gate(unit).await?;
         self.guard_edit(unit)?;
         let (dir, file) = self.override_path(unit);
         let Some(previous) = self.refuse_foreign(&dir, &file)? else {

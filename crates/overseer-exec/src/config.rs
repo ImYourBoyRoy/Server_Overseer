@@ -10,6 +10,8 @@ pub struct Config {
     pub apt_get: PathBuf,
     pub systemctl: PathBuf,
     pub dpkg: PathBuf,
+    /// `journalctl`, which the unit journal read runs with fixed arguments.
+    pub journalctl: PathBuf,
     /// `apt-mark`, which holds and releases the applications a device locks.
     pub apt_mark: PathBuf,
     /// The fleet policy file whose managed block holds this device's update settings.
@@ -32,6 +34,10 @@ pub struct Config {
     pub minute_secs: u64,
     /// How often a wait-until-idle task looks again, and how often a VM shutdown checks.
     pub poll: Duration,
+    /// `/proc`, read (never through a command) to find which unit listens on a reserved port.
+    pub proc_dir: PathBuf,
+    /// `/proc/uptime`, to turn a unit's monotonic start time into a wall-clock time.
+    pub uptime_path: PathBuf,
     /// Where the load average is read (tests point this at nothing so a busy build machine cannot flip a result).
     pub loadavg_path: PathBuf,
     /// Where administrator unit overrides live (`<unit>.d/overseer.conf` goes under it).
@@ -131,6 +137,7 @@ impl Config {
             apt_get: PathBuf::from("/usr/bin/apt-get"),
             systemctl: PathBuf::from("/usr/bin/systemctl"),
             dpkg: PathBuf::from("/usr/bin/dpkg"),
+            journalctl: PathBuf::from("/usr/bin/journalctl"),
             apt_mark: PathBuf::from("/usr/bin/apt-mark"),
             policy_file: PathBuf::from(overseer_engine::policy::SYSTEM_POLICY),
             ps: PathBuf::from("/usr/bin/ps"),
@@ -144,6 +151,8 @@ impl Config {
             hostname_path: PathBuf::from("/proc/sys/kernel/hostname"),
             minute_secs: 60,
             poll: Duration::from_secs(15),
+            proc_dir: PathBuf::from("/proc"),
+            uptime_path: PathBuf::from("/proc/uptime"),
             loadavg_path: PathBuf::from("/proc/loadavg"),
             unit_dir: PathBuf::from("/etc/systemd/system"),
             allowed_uids,

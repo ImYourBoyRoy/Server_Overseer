@@ -12,6 +12,7 @@ use std::time::Duration;
 const APT: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt.sh");
 const SYSTEMCTL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-systemctl.sh");
 const DPKG: &str = include_str!("../../overseer-exec/tests/fixtures/fake-dpkg.sh");
+const JOURNALCTL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-journalctl.sh");
 const APT_MARK: &str = include_str!("../../overseer-exec/tests/fixtures/fake-apt-mark.sh");
 const PS: &str = include_str!("../../overseer-exec/tests/fixtures/fake-ps.sh");
 const WHO: &str = include_str!("../../overseer-exec/tests/fixtures/fake-who.sh");
@@ -64,6 +65,9 @@ async fn rig() -> Rig {
         zoneinfo_dir: dir.path().join("no-zoneinfo"),
         host_zone: Some("America/Chicago".into()),
         settings_limits: overseer_exec::SettingsLimits::production(),
+        journalctl: script(dir.path(), "fake-journalctl.sh", JOURNALCTL),
+        proc_dir: dir.path().join("proc"),
+        uptime_path: dir.path().join("uptime"),
     };
     let exec_socket = ecfg.socket.clone();
     let listener = overseer_exec::bind(&ecfg).unwrap();
@@ -654,4 +658,128 @@ async fn schedule_preview_now_needs_local_and_an_old_daemon_gets_the_hint() {
         .unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(err(&o).contains("this daemon is older than this command and cannot preview schedules; use --local"), "{}", err(&o));
+}
+
+// ---- the service manager (S0 and S1): docs/SERVICES_MANAGER.md ----------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_list_json_is_the_daemons_reply_and_text_has_a_footer() {
+    let r = rig().await;
+    let o = overseer(&r, &["--json", "service", "list", "--limit", "50"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let printed: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
+    let mut c = overseer::connect(&r.socket).await.unwrap();
+    let filter = overseer_proto::UnitFilter { limit: 50, ..Default::default() };
+    let raw = serde_json::to_value(c.call(Operation::ListUnits { filter }).await.unwrap()).unwrap();
+    for key in ["kind", "units", "total", "truncated", "notes"] {
+        assert_eq!(printed[key], raw[key], "--json prints the raw reply: {key}");
+    }
+    assert!(!printed["units"].as_array().unwrap().is_empty(), "the fake host has units");
+    let o = overseer(&r, &["service", "list"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    assert!(text.starts_with("UNIT") && text.contains("NOTES"), "{text}");
+    assert!(text.contains(" shown"), "a footer says how many of how many: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_show_prints_the_note_and_what_may_be_done() {
+    let r = rig().await;
+    let o = overseer(&r, &["service", "show", "ssh.service"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    assert!(text.contains("ssh.service"), "{text}");
+    assert!(text.contains("protected:"), "the protection note is shown: {text}");
+    assert!(text.contains("may be done here:"), "{text}");
+    let o = overseer(&r, &["service", "show", "docker.service"]);
+    let text = out(&o);
+    assert!(text.contains("caution:"), "a unit that needs care says so: {text}");
+    assert!(text.contains("restart"), "restart is among what may be done: {text}");
+    assert_eq!(overseer(&r, &["service", "show", "not-a-unit"]).status.code(), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_unit_that_needs_care_asks_first_and_without_a_terminal_wants_yes() {
+    let r = rig().await;
+    let o = overseer(&r, &["service", "restart", "docker.service"]);
+    assert_eq!(o.status.code(), Some(1), "no terminal and no --yes: {}", err(&o));
+    assert!(err(&o).contains("--yes"), "it says how to go ahead: {}", err(&o));
+    assert!(
+        !std::fs::read_to_string(r._dir.path().join("calls.log")).unwrap_or_default().contains("restart docker.service"),
+        "nothing ran"
+    );
+    let o = overseer(&r, &["service", "restart", "docker.service", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{} {}", out(&o), err(&o));
+    // A protected unit is refused with the host's sentence before anything is asked, --yes or not.
+    let o = overseer(&r, &["service", "stop", "ssh.service", "--yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("cannot be controlled from here"), "{}", err(&o));
+    let o = overseer(&r, &["service", "reload", "cups.service"]);
+    assert_eq!(o.status.code(), Some(0), "{} {}", out(&o), err(&o));
+    let o = overseer(&r, &["service", "reset-failed", "cups.service", "--detach"]);
+    assert_eq!(o.status.code(), Some(0), "{} {}", out(&o), err(&o));
+    assert_eq!(overseer(&r, &["service", "mask", "cups.service"]).status.code(), Some(2));
+    assert_eq!(overseer(&r, &["service", "stop", "cups.service", "--now"]).status.code(), Some(2), "--now is not built yet");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_journal_prints_cleaned_text() {
+    let r = rig().await;
+    let dir = r._dir.path().join("journal");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |t: u64, prio: u8, msg: &str| {
+        serde_json::json!({ "__REALTIME_TIMESTAMP": (t * 1_000_000).to_string(), "PRIORITY": prio.to_string(), "SYSLOG_IDENTIFIER": "cupsd", "_PID": "77", "MESSAGE": msg })
+            .to_string()
+    };
+    let body = [line(1_700_000_000, 6, "started"), line(1_700_000_001, 3, "bad \u{1b}[2Jclear and \u{7}bell")].join("\n");
+    std::fs::write(dir.join("cups.service.jsonl"), body + "\n").unwrap();
+    let o = overseer(&r, &["service", "journal", "cups.service", "--lines", "10"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    assert!(text.contains("started") && text.contains("clear and"), "{text}");
+    assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "control characters never reach the terminal: {text:?}");
+    let o = overseer(&r, &["service", "show", "cups.service", "--journal", "5", "--errors"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("journal:"), "{}", out(&o));
+    assert_eq!(overseer(&r, &["service", "journal", "cups.service", "--lines", "500"]).status.code(), Some(1), "over the limit is refused");
+}
+
+/// A daemon that predates the service manager: it answers `status` with no `features`, and nothing else is needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_daemon_gets_the_old_daemon_sentence_for_the_new_reads() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("old.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let (r, mut w) = stream.into_split();
+                let mut lines = BufReader::new(r).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let status = overseer_proto::StatusInfo {
+                        daemon_version: "0.1.0".into(),
+                        protocol: 3,
+                        host: "old".into(),
+                        held: false,
+                        running: None,
+                        account: None,
+                        features: vec![],
+                    };
+                    let id = req["id"].as_u64().unwrap();
+                    let reply = serde_json::to_string(&overseer_proto::Frame::Reply { id, reply: Reply::Status { status } }).unwrap();
+                    let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                }
+            });
+        }
+    });
+    let r = Rig { _dir: dir, socket };
+    for args in [&["service", "list"][..], &["service", "journal", "cups.service"], &["service", "reload", "cups.service"]] {
+        let o = overseer(&r, args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}{}", out(&o), err(&o));
+        assert!(err(&o).contains("older") || err(&o).contains("Update"), "{args:?} prints the old_daemon sentence: {}", err(&o));
+        assert!(out(&o).is_empty(), "{args:?}: nothing on stdout");
+    }
 }

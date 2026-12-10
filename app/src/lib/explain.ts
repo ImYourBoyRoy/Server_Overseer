@@ -1,3 +1,4 @@
+import { reasonSentence } from './services.ts';
 import type { CallFailure } from './types.ts';
 
 /** What the person was changing when the daemon refused with `stale`: each has its own plain sentence. */
@@ -10,7 +11,7 @@ export function explain(f: CallFailure, subject: Subject = 'restart'): string {
     case 'busy':
       return 'A job is already running on this host. Wait for it, or stop it.';
     case 'held':
-      return 'The queue is held, so no new jobs start. Press Resume first.';
+      return reasonSentence('queue_held');
     case 'stale':
       if (subject === 'policy') return 'The rules on the host changed after you read them, so nothing was saved. Reload to see the current rules, then make your changes again.';
       if (subject === 'other') return 'This changed on the host since you looked, so nothing was done. It has been read again; review it and try again.';

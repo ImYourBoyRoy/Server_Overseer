@@ -319,6 +319,109 @@ export interface UnitInfo {
   editable: boolean;
   edit_note: string;
   allowed: SettingSpec[];
+  // Arrived with `services/1`; an older daemon omits every field below.
+  kind?: UnitKind | null;
+  since_unix?: number | null;
+  main_pid?: number | null;
+  memory_bytes?: number | null;
+  cpu_secs?: number | null;
+  n_restarts?: number | null;
+  result?: string;
+  aliases?: string[];
+  requires?: string[];
+  required_by?: string[];
+  wanted_by?: string[];
+  need_daemon_reload?: boolean;
+  can_reload?: boolean;
+  template?: boolean;
+  transient?: boolean;
+  needs_restart?: boolean | null;
+  protection?: ProtectionNote | null;
+  policy_notes?: ProtectionNote[];
+  actions?: ActionState[];
+}
+
+// ---- the service manager (docs/SERVICES_MANAGER.md) ---------------------------------------------------
+
+export type UnitKind = 'service' | 'timer' | 'socket' | 'path';
+
+/** The stable id of a sentence in the wording table. An id from a newer daemon may not be listed: render it with `reasonSentence`, which copes. */
+export type ReasonCode =
+  | 'self' | 'core' | 'core_bus' | 'core_polkit' | 'core_user' | 'core_user_runtime' | 'core_login' | 'core_emergency' | 'core_rescue'
+  | 'network' | 'out_of_scope' | 'fan_controller' | 'vm_guests' | 'lifeline' | 'lifeline_tailscale'
+  | 'warn_docker' | 'warn_containerd' | 'warn_libvirtd' | 'warn_smbd' | 'warn_nmbd' | 'warn_ollama' | 'warn_nvidia'
+  | 'required_service' | 'reserved_port' | 'via_alias' | 'via_trigger' | 'via_dependents' | 'via_dependents_limit' | 'owner'
+  | 'confirm_needed' | 'confirm_wrong' | 'preflight_failed' | 'guard_failed' | 'no_such_unit' | 'masked' | 'template' | 'transient'
+  | 'static' | 'cannot_reload' | 'job_running' | 'queue_held' | 'run_locked' | 'busy_rule' | 'foreign_dropin' | 'collateral'
+  | 'old_daemon' | 'unknown';
+
+export type ProtectionLevel = 'warn' | 'guarded' | 'blocked';
+
+/** Why a unit is protected: a level, the sentence's id, and the unit (or port) it traces to. */
+export interface ProtectionNote {
+  level: ProtectionLevel;
+  reason: ReasonCode;
+  via?: string | null;
+}
+
+export type ActionKey = ServiceAction | 'override_set' | 'override_remove';
+
+/** One action on one unit as the host computed it: allowed, or why not. */
+export interface ActionState {
+  action: ActionKey;
+  allowed: boolean;
+  class: string;
+  confirm: 'none' | 'phrase';
+  reason?: ReasonCode | null;
+  via?: string | null;
+}
+
+export type UnitStateFilter = 'all' | 'running' | 'active' | 'failed' | 'inactive';
+export type UnitEnableFilter = 'enabled' | 'disabled' | 'masked' | 'static';
+
+/** The filter `list_units` takes and the app applies instantly to rows it already holds (same function, same golden vectors). */
+export interface UnitFilter {
+  kinds?: UnitKind[];
+  state?: UnitStateFilter;
+  enablement?: UnitEnableFilter;
+  query?: string;
+  needs_restart?: boolean;
+  restart_flags?: boolean;
+  overridden?: boolean;
+  protected?: boolean;
+  limit?: number;
+}
+
+/** One row of the unit list. */
+export interface UnitRow {
+  name: string;
+  kind: UnitKind;
+  load: string;
+  active: string;
+  sub: string;
+  enablement: string;
+  description: string;
+  since: number | null;
+  main_pid: number | null;
+  memory_bytes: number | null;
+  cpu_secs: number | null;
+  fragment: string;
+  has_override: boolean;
+  other_dropins: boolean;
+  failed: boolean;
+  result: string;
+  needs_restart: boolean | null;
+  template: boolean;
+  transient: boolean;
+  protection: ProtectionNote | null;
+  allowed: ServiceAction[];
+}
+
+export interface JournalLine {
+  at: number;
+  prio: number;
+  who: string;
+  text: string;
 }
 
 export type ErrorCode = 'busy' | 'held' | 'refused' | 'stale' | 'invalid' | 'unauthorized' | 'unavailable' | 'internal';
@@ -439,6 +542,8 @@ export type Operation =
   | { op: 'resume' }
   | { op: 'interrupt' }
   | { op: 'service_control'; unit: string; action: ServiceAction }
+  | { op: 'list_units'; filter?: UnitFilter }
+  | { op: 'read_journal'; unit: string; lines?: number; errors_only?: boolean }
   | { op: 'set_access'; users: string[]; groups: string[] }
   | { op: 'set_account'; account: AccountSpec }
   | { op: 'schedule_dry_run'; target: ScheduleTarget; count?: number; from?: number };
@@ -451,6 +556,8 @@ export type Reply =
   | { kind: 'jobs'; jobs: JobRecord[] }
   | { kind: 'job_log'; chunk: { lines: string[]; next: number; done: boolean } }
   | { kind: 'unit'; unit: UnitInfo }
+  | { kind: 'units'; units: UnitRow[]; total: number; truncated: boolean; notes?: string[]; taken_at: number }
+  | { kind: 'journal'; unit: string; lines: JournalLine[]; truncated: boolean }
   | { kind: 'policy'; revision: number; policy: Policy; hooks: string[]; problems: string[] }
   | { kind: 'update_settings'; info: SettingsInfo }
   | { kind: 'package_states'; states: PackageState[] }
@@ -468,11 +575,18 @@ export type CallFailure =
   | { kind: 'remote'; code: ErrorCode; message: string }
   | { kind: 'protocol'; message: string };
 
-export type ServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
+/** The nine control actions, by their wire names. */
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload' | 'reset_failed' | 'enable' | 'enable_now' | 'disable' | 'disable_now';
 
-/** Why a unit cannot be controlled from here (blocked), or what to warn about first (warn). */
+/** Compile-time exhaustive: adding a wire action without listing it here fails the type check. */
+export const ACTIONS: Record<ServiceAction, true> = { start: true, stop: true, restart: true, reload: true, reset_failed: true, enable: true, enable_now: true, disable: true, disable_now: true };
+
+/** The operations that read or change a unit. The parity test compares this list with the generated table. */
+export const SERVICE_OPS = ['service_control', 'list_units', 'read_journal', 'read_unit', 'set_override', 'remove_override'] as const satisfies readonly Operation['op'][];
+
+/** Why a unit cannot be controlled from here (blocked or guarded), or what to warn about first (warn). The daemonless probe list reads this shape. */
 export interface Protection {
-  level: 'blocked' | 'warn';
+  level: ProtectionLevel;
   text: string;
 }
 

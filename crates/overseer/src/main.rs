@@ -1,9 +1,9 @@
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use overseer::{SocketClient, busy, connect, exit_code, jobs, plan, policy, status, verdict};
 use overseer_proto::client::CallError;
 use overseer_proto::{
     ApplyScope, ControllableUnit, ErrorCode, JobId, JobState, OnFailure, Operation, PackageName, Policy, Reply, RunOptions, ServiceAction,
-    SkipStage, Task, TaskKind, UnitName,
+    SkipStage, Task, TaskKind, UnitFilter, UnitName,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -22,25 +22,143 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// What `service list --kind` takes.
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Act {
-    Start,
-    Stop,
-    Restart,
-    Enable,
-    Disable,
+enum KindArg {
+    Service,
+    Timer,
+    Socket,
+    Path,
 }
 
-impl From<Act> for ServiceAction {
-    fn from(a: Act) -> Self {
-        match a {
-            Act::Start => ServiceAction::Start,
-            Act::Stop => ServiceAction::Stop,
-            Act::Restart => ServiceAction::Restart,
-            Act::Enable => ServiceAction::Enable,
-            Act::Disable => ServiceAction::Disable,
-        }
+/// What `service list --state` takes (`stopped` is the wire word `inactive`).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum StateArg {
+    Running,
+    Active,
+    Failed,
+    Stopped,
+    All,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum EnabledArg {
+    Enabled,
+    Disabled,
+    Masked,
+    Static,
+}
+
+#[derive(clap::Args)]
+struct ListArgs {
+    /// Only these kinds (repeatable): service, timer, socket, path.
+    #[arg(long = "kind", value_enum)]
+    kinds: Vec<KindArg>,
+    /// Only units in this state.
+    #[arg(long, value_enum, default_value = "all")]
+    state: StateArg,
+    /// Only units with this boot setting.
+    #[arg(long, value_enum)]
+    enabled: Option<EnabledArg>,
+    /// Only units whose name or description contains this text (not case sensitive).
+    #[arg(long)]
+    search: Option<String>,
+    /// Only units the restart verdict lists as running old code.
+    #[arg(long)]
+    needs_restart: bool,
+    /// Only units with an override this tool wrote.
+    #[arg(long)]
+    overridden: bool,
+    /// Only units with a protection note.
+    #[arg(long)]
+    protected: bool,
+    /// Show at most this many (1 to 1500; the default is 500).
+    #[arg(long)]
+    limit: Option<u16>,
+}
+
+#[derive(clap::Args)]
+struct ActionArgs {
+    unit: String,
+    /// Go ahead with a unit that needs care without asking (needed when there is no terminal to ask on).
+    #[arg(long)]
+    yes: bool,
+    /// Start it and return the job id instead of following the log.
+    #[arg(long)]
+    detach: bool,
+}
+
+/// The service manager. Each subcommand's one-line help is the capability table's summary (patched in by `command()`).
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// List the units.
+    List(ListArgs),
+    /// Show one unit.
+    Show {
+        unit: String,
+        /// Also print the latest journal lines (default 50, at most 200).
+        #[arg(long, num_args = 0..=1, default_missing_value = "50", value_name = "N")]
+        journal: Option<u16>,
+        /// With --journal, only warnings and worse.
+        #[arg(long)]
+        errors: bool,
+    },
+    /// Read a unit's journal.
+    Journal {
+        unit: String,
+        /// How many lines, 1 to 200 (the default is 50).
+        #[arg(long)]
+        lines: Option<u16>,
+        /// Only warnings and worse.
+        #[arg(long)]
+        errors: bool,
+    },
+    /// Start.
+    Start(ActionArgs),
+    /// Stop.
+    Stop(ActionArgs),
+    /// Restart.
+    Restart(ActionArgs),
+    /// Reload.
+    Reload(ActionArgs),
+    /// Clear failure.
+    ResetFailed(ActionArgs),
+    /// Enable.
+    Enable(ActionArgs),
+    /// Disable.
+    Disable(ActionArgs),
+}
+
+impl ServiceCmd {
+    fn action(&self) -> Option<(ServiceAction, &ActionArgs)> {
+        Some(match self {
+            ServiceCmd::Start(a) => (ServiceAction::Start, a),
+            ServiceCmd::Stop(a) => (ServiceAction::Stop, a),
+            ServiceCmd::Restart(a) => (ServiceAction::Restart, a),
+            ServiceCmd::Reload(a) => (ServiceAction::Reload, a),
+            ServiceCmd::ResetFailed(a) => (ServiceAction::ResetFailed, a),
+            ServiceCmd::Enable(a) => (ServiceAction::Enable, a),
+            ServiceCmd::Disable(a) => (ServiceAction::Disable, a),
+            _ => return None,
+        })
     }
+}
+
+/// The command tree, with every `service` subcommand's about line taken from the capability table (so the CLI, the MCP tool
+/// and the app say the same one line, and a test holds them equal).
+fn command() -> clap::Command {
+    let mut cmd = Cli::command();
+    cmd = cmd.mut_subcommand("service", |svc| {
+        let mut svc = svc;
+        for cap in overseer_proto::services::service_capabilities() {
+            let Some(name) = cap.cli.and_then(|c| c.strip_prefix("service ")).filter(|n| !n.contains(' ')) else { continue };
+            if svc.find_subcommand(name).is_some() {
+                svc = svc.mut_subcommand(name, |s| s.about(cap.summary));
+            }
+        }
+        svc
+    });
+    cmd
 }
 
 /// How one update run differs from the default (a full upgrade, every stage the policy allows, the whole cache cleared).
@@ -212,13 +330,11 @@ enum Cmd {
     Resume,
     /// Ask the running job to stop (SIGINT, then SIGTERM; never SIGKILL). With --json, prints the daemon's reply.
     Interrupt,
-    /// Start, stop, restart, enable or disable one service or timer (protected units are refused).
+    /// Services, timers, sockets and paths: list, show, journal, start, stop, restart, reload, reset-failed, enable, disable.
+    /// Protected units are refused with the host's own sentence.
     Service {
-        #[arg(value_enum)]
-        action: Act,
-        unit: String,
-        #[arg(long)]
-        detach: bool,
+        #[command(subcommand)]
+        cmd: ServiceCmd,
     },
     /// What is running that a reboot or restart would interrupt, under this host's busy rules.
     Busy,
@@ -711,11 +827,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 from = chunk.next;
             }
         }
-        Cmd::Service { action, unit, detach } => {
-            let op = Operation::ServiceControl { unit: ControllableUnit::new(unit)?, action: action.into() };
-            let Reply::Accepted { job_id } = c.call(op).await? else { return Err("unexpected reply".into()) };
-            return Ok(started(&mut c, job_id, detach, json).await?);
-        }
+        Cmd::Service { cmd } => return service(&mut c, json, cmd).await,
         Cmd::Busy => show(json, &c.call(Operation::Busy {}).await?, |r| {
             if let Reply::Busy { items, blocking, .. } = r { busy(items, *blocking) } else { String::new() }
         }),
@@ -934,6 +1046,156 @@ fn set_enabled(p: &mut Policy, id: &str, on: bool) -> Result<(), String> {
     }
 }
 
+/// The daemon's status, for the features it reports.
+async fn daemon_status(c: &mut SocketClient) -> Result<overseer_proto::StatusInfo, Box<dyn std::error::Error>> {
+    match c.call(Operation::Status {}).await? {
+        Reply::Status { status } => Ok(status),
+        _ => Err("unexpected reply".into()),
+    }
+}
+
+async fn read_unit(c: &mut SocketClient, unit: &ControllableUnit) -> Result<Reply, Box<dyn std::error::Error>> {
+    Ok(c.call(Operation::ReadUnit { unit: unit.clone() }).await?)
+}
+
+/// `service ...`: the reads print the daemon's rows; an action asks the host what it would accept first, prints the host's own
+/// sentence when it would not, and otherwise runs the job like every other command.
+async fn service(c: &mut SocketClient, json: bool, cmd: ServiceCmd) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use std::io::{IsTerminal, Write};
+    if let Some((action, args)) = cmd.action() {
+        let unit = ControllableUnit::new(args.unit.clone())?;
+        if matches!(action, ServiceAction::Reload | ServiceAction::ResetFailed)
+            && !overseer::has_feature(&daemon_status(c).await?, "services/2")
+        {
+            return Err(overseer::old_daemon("services/2").into());
+        }
+        // What the host would accept, from the same function that enforces it. An older daemon sends no answer: its own refusal stands.
+        if let Reply::Unit { unit: info } = read_unit(c, &unit).await? {
+            if let Some(sentence) = overseer::service_refusal(&info, action) {
+                return Err(sentence.into());
+            }
+            if let Some(care) = overseer::service_care(&info, action) {
+                eprintln!("caution: {care}");
+                if !args.yes {
+                    if !std::io::stdin().is_terminal() {
+                        return Err(format!("{care} There is no terminal to ask on: run it again with --yes to go ahead.").into());
+                    }
+                    eprint!("Continue? [y/N] ");
+                    let _ = std::io::stderr().flush();
+                    let mut answer = String::new();
+                    std::io::stdin().read_line(&mut answer)?;
+                    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                        return Err("nothing was done".into());
+                    }
+                }
+            }
+        }
+        let op = Operation::ServiceControl { unit, action };
+        let Reply::Accepted { job_id } = c.call(op).await? else { return Err("unexpected reply".into()) };
+        return Ok(started(c, job_id, args.detach, json).await?);
+    }
+    match cmd {
+        ServiceCmd::List(a) => {
+            if !overseer::has_feature(&daemon_status(c).await?, "services/1") {
+                return Err(overseer::old_daemon("services/1").into());
+            }
+            let kinds = a
+                .kinds
+                .iter()
+                .map(|k| match k {
+                    KindArg::Service => overseer_proto::UnitKind::Service,
+                    KindArg::Timer => overseer_proto::UnitKind::Timer,
+                    KindArg::Socket => overseer_proto::UnitKind::Socket,
+                    KindArg::Path => overseer_proto::UnitKind::Path,
+                })
+                .collect();
+            let state = match a.state {
+                StateArg::All => overseer_proto::services::StateFilter::All,
+                StateArg::Running => overseer_proto::services::StateFilter::Running,
+                StateArg::Active => overseer_proto::services::StateFilter::Active,
+                StateArg::Failed => overseer_proto::services::StateFilter::Failed,
+                StateArg::Stopped => overseer_proto::services::StateFilter::Inactive,
+            };
+            let enablement = a.enabled.map(|e| match e {
+                EnabledArg::Enabled => overseer_proto::services::EnableFilter::Enabled,
+                EnabledArg::Disabled => overseer_proto::services::EnableFilter::Disabled,
+                EnabledArg::Masked => overseer_proto::services::EnableFilter::Masked,
+                EnabledArg::Static => overseer_proto::services::EnableFilter::Static,
+            });
+            let filter = UnitFilter {
+                kinds,
+                state,
+                enablement,
+                query: a.search.unwrap_or_default(),
+                needs_restart: a.needs_restart,
+                restart_flags: false,
+                overridden: a.overridden,
+                protected: a.protected,
+                limit: a.limit.unwrap_or(0),
+            };
+            let op = Operation::ListUnits { filter: filter.clone() };
+            op.check_limits()?;
+            let words = match filter.describe().strip_prefix("list units") {
+                Some(rest) if !rest.is_empty() => format!("  -  filter:{rest}"),
+                _ => String::new(),
+            };
+            show(json, &c.call(op).await?, |r| match r {
+                Reply::Units { units, total, truncated, notes, taken_at } => {
+                    overseer::units(units, *total, *truncated, notes, *taken_at, &words)
+                }
+                _ => String::new(),
+            });
+        }
+        ServiceCmd::Show { unit, journal, errors } => {
+            let unit = ControllableUnit::new(unit)?;
+            let reply = read_unit(c, &unit).await?;
+            let journal_reply = match journal {
+                Some(lines) => Some(journal_of(c, &unit, lines, errors).await?),
+                None => None,
+            };
+            if json {
+                let value = match &journal_reply {
+                    Some(j) => serde_json::json!({ "unit": reply, "journal": j }),
+                    None => serde_json::to_value(&reply)?,
+                };
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+            } else {
+                if let Reply::Unit { unit: info } = &reply {
+                    print!("{}", overseer::printable(&overseer::unit_detail(info)));
+                }
+                if let Some(Reply::Journal { lines, truncated, .. }) = &journal_reply {
+                    println!("\njournal:");
+                    print!("{}", overseer::printable(&overseer::journal(lines, *truncated)));
+                }
+            }
+        }
+        ServiceCmd::Journal { unit, lines, errors } => {
+            let unit = ControllableUnit::new(unit)?;
+            let reply = journal_of(c, &unit, lines.unwrap_or(0), errors).await?;
+            show(json, &reply, |r| match r {
+                Reply::Journal { lines, truncated, .. } => overseer::journal(lines, *truncated),
+                _ => String::new(),
+            });
+        }
+        _ => unreachable!("the actions were handled above"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn journal_of(
+    c: &mut SocketClient,
+    unit: &ControllableUnit,
+    lines: u16,
+    errors_only: bool,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    if !overseer::has_feature(&daemon_status(c).await?, "services/1") {
+        return Err(overseer::old_daemon("services/1").into());
+    }
+    let op = Operation::ReadJournal { unit: unit.clone(), lines, errors_only };
+    op.check_limits()?;
+    Ok(c.call(op).await?)
+}
+
 async fn started(c: &mut SocketClient, id: JobId, detach: bool, json: bool) -> Result<ExitCode, CallError> {
     if detach {
         println!("{id}");
@@ -945,7 +1207,8 @@ async fn started(c: &mut SocketClient, id: JobId, detach: bool, json: bool) -> R
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+    let cli = Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit());
+    match run(cli).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("overseer: {e}");

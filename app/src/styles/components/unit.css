@@ -50,7 +50,8 @@
   font-size: var(--fs-md);
   cursor: pointer;
 }
-.unit-seg button[aria-pressed='true'] {
+.unit-seg button[aria-pressed='true'],
+.unit-seg button[aria-selected='true'] {
   background: var(--accent);
   color: var(--accent-text);
   font-weight: var(--fw-medium);

@@ -37,7 +37,7 @@ exit $rc
 "#;
 
 /// Units whose restart takes their containers down (live-restore off), so the `graceful docker` rule applies to them.
-const DOCKER_UNITS: [&str; 3] = ["docker.service", "docker.socket", "containerd.service"];
+pub(super) const DOCKER_UNITS: [&str; 3] = ["docker.service", "docker.socket", "containerd.service"];
 
 /// What the fleet policy's `graceful` and `graceful-timeout` rules ask for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub(super) struct Graceful {
 }
 
 impl Graceful {
-    fn from_policy(p: &overseer_engine::Policy) -> Self {
+    pub(super) fn from_policy(p: &overseer_engine::Policy) -> Self {
         let minutes = p.graceful_timeout.map_or(5, |m| u32::try_from(m).unwrap_or(u32::MAX));
         Self { libvirt: p.graceful.iter().any(|h| h == "libvirt"), docker: p.graceful.iter().any(|h| h == "docker"), minutes }
     }
@@ -89,7 +89,7 @@ fn blocker_sentence(doc: &Value) -> Option<String> {
     Some(format!("{}{more}", shown.join("; ")))
 }
 
-fn strings_at(doc: &Value, pointer: &str) -> Vec<String> {
+pub(super) fn strings_at(doc: &Value, pointer: &str) -> Vec<String> {
     doc.pointer(pointer)
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
@@ -101,30 +101,30 @@ impl Executor {
 
     /// The run lock the update engine uses, so a restart, a reboot and an update never overlap. Refused (no job exists
     /// yet) while another run holds it.
-    fn take_run_lock(&self) -> Result<overseer_engine::lock::RunLock, Failure> {
+    pub(super) fn take_run_lock(&self) -> Result<overseer_engine::lock::RunLock, Failure> {
         overseer_engine::lock::acquire(self.native.run_lock_path()).map_err(|m| fail(ErrorCode::Busy, m))
     }
 
     /// Hand the lock to the job: it is released when the job ends (or is given back as a refusal).
-    fn hold_run_lock(&self, id: &JobId, run_lock: overseer_engine::lock::RunLock) {
+    pub(super) fn hold_run_lock(&self, id: &JobId, run_lock: overseer_engine::lock::RunLock) {
         if let Some(r) = lock(&self.inner).running.as_mut().filter(|r| &r.record.id == id) {
             r.run_lock = Some(run_lock);
         }
     }
 
     /// The fleet policy file's rules as the engine reads them. A typo stops the operation here, with file and line.
-    async fn fleet_policy(&self) -> Result<overseer_engine::Policy, Failure> {
+    pub(super) async fn fleet_policy(&self) -> Result<overseer_engine::Policy, Failure> {
         self.native("update policy", |e| e.load_policy()).await
     }
 
-    fn graceful_secs(&self, minutes: u32) -> u64 {
+    pub(super) fn graceful_secs(&self, minutes: u32) -> u64 {
         u64::from(minutes) * self.cfg.minute_secs
     }
 
     /// Can the `graceful` rule be honoured right now? A tool that is not installed has nothing to stop (a note); a tool
     /// that is installed but cannot list what runs means the safety net cannot be trusted, which is an error: the caller
     /// stops before anything is stopped. A rule is never silently ignored.
-    async fn graceful_ready(&self, libvirt: bool, docker: bool) -> Result<Vec<String>, String> {
+    pub(super) async fn graceful_ready(&self, libvirt: bool, docker: bool) -> Result<Vec<String>, String> {
         let mut notes = Vec::new();
         let strings = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         let probes = [
@@ -310,7 +310,7 @@ impl Executor {
     }
 
     /// States of `units` as `systemctl is-active` prints them, one per line in order ("unknown" where it printed nothing).
-    async fn unit_states(&self, units: &[String]) -> Vec<(String, String)> {
+    pub(super) async fn unit_states(&self, units: &[String]) -> Vec<(String, String)> {
         if units.is_empty() {
             return vec![];
         }
@@ -323,7 +323,7 @@ impl Executor {
 
     /// Units that were active before the restart and are not now, after a settling period (30 s, polled; the same as the
     /// update run's check).
-    async fn units_that_regressed(&self, units: &[String]) -> Vec<String> {
+    pub(super) async fn units_that_regressed(&self, units: &[String]) -> Vec<String> {
         let settle = Duration::from_millis(30_000 * self.cfg.minute_secs / 60);
         let poll = self.cfg.poll.min(Duration::from_secs(2)).max(Duration::from_millis(10));
         let started = Instant::now();
@@ -336,14 +336,14 @@ impl Executor {
         }
     }
 
-    async fn running_containers(&self) -> Option<Vec<String>> {
+    pub(super) async fn running_containers(&self) -> Option<Vec<String>> {
         let out =
             run::capture(&self.cfg.docker, &["ps".into(), "-q".into()], Duration::from_secs(20)).await.ok().filter(|c| c.code == 0)?;
         Some(out.stdout.split_whitespace().filter(|t| !t.starts_with('-')).map(String::from).collect())
     }
 
     /// One logged command of a job (a process group of its own, so an interrupt reaches it).
-    async fn job_command(
+    pub(super) async fn job_command(
         self: &Arc<Self>,
         id: &JobId,
         program: &std::path::Path,
@@ -356,7 +356,7 @@ impl Executor {
         self.run_command(id, &Planned { step, builtin: None, timeout: Some(limit), soft: false }).await.1
     }
 
-    async fn start_containers_again(self: &Arc<Self>, id: &JobId, containers: &[String]) -> Result<(), String> {
+    pub(super) async fn start_containers_again(self: &Arc<Self>, id: &JobId, containers: &[String]) -> Result<(), String> {
         if containers.is_empty() {
             return Ok(());
         }
@@ -364,6 +364,52 @@ impl Executor {
         args.extend(containers.iter().cloned());
         let label = format!("docker start {} container(s) that this restart stopped", containers.len());
         self.job_command(id, &self.cfg.docker, args, label, Duration::from_secs(300)).await
+    }
+
+    /// `graceful docker`: stop every running container (within `secs`), proving none is left. Returns the containers this
+    /// stopped so the caller can start them again; on a refusal they have already been started again.
+    pub(super) async fn stop_containers_first(self: &Arc<Self>, id: &JobId, secs: u64) -> Result<Vec<String>, String> {
+        let log = |line: String| self.store.append_log(id, &line);
+        let mut stopped: Vec<String> = Vec::new();
+
+        let running = self.running_containers().await.ok_or("docker could not list the containers; nothing was stopped or restarted")?;
+        if running.is_empty() {
+            log("no container is running".into());
+        } else {
+            let mut args = vec!["stop".to_string(), "-t".to_string(), secs.to_string(), "--".to_string()];
+            args.extend(running.iter().cloned());
+            let limit = Duration::from_secs(secs * running.len().max(8) as u64 + 60);
+            let _ = self
+                .job_command(
+                    id,
+                    &self.cfg.docker,
+                    args,
+                    format!("docker stop -t {secs} ({} container(s), graceful docker)", running.len()),
+                    limit,
+                )
+                .await;
+            let still = self.running_containers().await.unwrap_or_else(|| running.clone());
+            stopped = running.iter().filter(|c| !still.contains(c)).cloned().collect();
+            let refuse = if self.interrupted() {
+                Some("interrupted while the containers were stopping".to_string())
+            } else if !still.is_empty() {
+                Some(format!("{} container(s) did not stop within {secs} s ({}); no service was restarted", still.len(), still.join(", ")))
+            } else {
+                None
+            };
+            if let Some(why) = refuse {
+                let back = self.start_containers_again(id, &stopped).await;
+                if !stopped.is_empty() {
+                    log(format!(
+                        "the {} container(s) that had stopped were started again{}",
+                        stopped.len(),
+                        if back.is_err() { " (that failed)" } else { "" }
+                    ));
+                }
+                return Err(why);
+            }
+        }
+        Ok(stopped)
     }
 
     /// The services restart itself. Every command is logged and runs in its own process group; an interrupt stops it
@@ -376,48 +422,7 @@ impl Executor {
         // Containers first, when a docker restart would take them down uncleanly.
         let mut stopped: Vec<String> = Vec::new();
         if let Some(secs) = plan.docker_stop_secs {
-            let running =
-                self.running_containers().await.ok_or("docker could not list the containers; nothing was stopped or restarted")?;
-            if running.is_empty() {
-                log("no container is running".into());
-            } else {
-                let mut args = vec!["stop".to_string(), "-t".to_string(), secs.to_string(), "--".to_string()];
-                args.extend(running.iter().cloned());
-                let limit = Duration::from_secs(secs * running.len().max(8) as u64 + 60);
-                let _ = self
-                    .job_command(
-                        id,
-                        &self.cfg.docker,
-                        args,
-                        format!("docker stop -t {secs} ({} container(s), graceful docker)", running.len()),
-                        limit,
-                    )
-                    .await;
-                let still = self.running_containers().await.unwrap_or_else(|| running.clone());
-                stopped = running.iter().filter(|c| !still.contains(c)).cloned().collect();
-                let refuse = if self.interrupted() {
-                    Some("interrupted while the containers were stopping".to_string())
-                } else if !still.is_empty() {
-                    Some(format!(
-                        "{} container(s) did not stop within {secs} s ({}); no service was restarted",
-                        still.len(),
-                        still.join(", ")
-                    ))
-                } else {
-                    None
-                };
-                if let Some(why) = refuse {
-                    let back = self.start_containers_again(id, &stopped).await;
-                    if !stopped.is_empty() {
-                        log(format!(
-                            "the {} container(s) that had stopped were started again{}",
-                            stopped.len(),
-                            if back.is_err() { " (that failed)" } else { "" }
-                        ));
-                    }
-                    return Err(why);
-                }
-            }
+            stopped = self.stop_containers_first(id, secs).await?;
         }
 
         // Then the units, one call each: a failure is named and the rest continue; `try-restart` never starts a stopped unit.
