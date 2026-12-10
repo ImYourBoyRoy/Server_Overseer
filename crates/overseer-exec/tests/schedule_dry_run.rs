@@ -74,6 +74,8 @@ async fn rig_with(conf: &str, grace: Duration, uids: Option<Vec<u32>>) -> Rig {
         poll: Duration::from_millis(40),
         loadavg_path: dir.path().join("no-loadavg"),
         unit_dir: dir.path().join("units"),
+        sshd: dir.path().join("no-sshd"),
+        guard_rescue_secs: 90,
         allowed_uids: uids.unwrap_or_else(|| vec![nix::unistd::getuid().as_raw()]),
         socket_gid: None,
         account_record: dir.path().join("install.json"),
@@ -214,6 +216,7 @@ fn empty_policy() -> Policy {
         busy: BusyRules { watch: vec!["cargo".into()], cpu_percent: 200, vms: true, sessions: true, on_busy: OnBusy::Warn },
         before_reboot: vec![],
         after_reboot: vec![],
+        services: Default::default(),
     }
 }
 

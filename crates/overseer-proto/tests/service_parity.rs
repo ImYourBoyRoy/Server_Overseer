@@ -97,10 +97,9 @@ fn a_built_row_needs_a_feature_the_daemon_reports() {
     for c in service_capabilities().iter().filter(|c| phase_built(c.phase)) {
         assert!(c.since == "baseline" || FEATURES.contains(&c.since), "{} needs {}, which FEATURES does not list", c.id, c.since);
     }
-    for f in ["services/1", "services/2"] {
+    for f in ["services/1", "services/2", "services/3"] {
         assert_eq!(FEATURES.iter().filter(|x| **x == f).count(), 1, "{f}");
     }
-    assert!(!FEATURES.contains(&"services/3"), "guarded restarts and owner rules are S2");
 }
 
 #[test]
@@ -162,10 +161,7 @@ fn the_wording_golden_vectors_pass() {
         let code: ReasonCode = serde_json::from_value(v["reason"].clone()).unwrap();
         assert_eq!(refusal_for(code, &params, v["override"].as_bool().unwrap()), v["text"].as_str().unwrap(), "{v}");
     }
-    for v in g["phrases"].as_array().unwrap() {
-        let action: ServiceAction = serde_json::from_value(v["action"].clone()).unwrap();
-        assert_eq!(confirm_phrase(action, v["unit"].as_str().unwrap(), v["host"].as_str().unwrap()), v["phrase"].as_str().unwrap());
-    }
+    assert!(g.get("phrases").is_none(), "no typed confirmation phrase exists for services (owner decision 2026-12-10)");
     for v in g["renders"].as_array().unwrap() {
         let mut params = Params::new();
         for (k, val) in v["params"].as_object().unwrap() {
@@ -173,6 +169,16 @@ fn the_wording_golden_vectors_pass() {
             params = params.with(key, val.as_str().unwrap());
         }
         assert_eq!(render(v["template"].as_str().unwrap(), &params), v["text"].as_str().unwrap(), "{v}");
+    }
+    for v in g["confirmations"].as_array().unwrap() {
+        let settings: Vec<(String, String, String)> = v["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t[0].as_str().unwrap().into(), t[1].as_str().unwrap().into(), t[2].as_str().unwrap().into()))
+            .collect();
+        let params = Params::new().with("unit", v["unit"].as_str().unwrap()).with("settings", settings_words(&settings));
+        assert_eq!(confirmation(v["id"].as_str().unwrap(), &params), v["text"].as_str().unwrap(), "{v}");
     }
 }
 

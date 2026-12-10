@@ -220,6 +220,12 @@
   }
   .svc-open code {
     font-size: var(--fs-xs);
+    /* A long unit name breaks instead of widening the table past the screen (sideways scroll at 390 px). */
+    overflow-wrap: anywhere;
+  }
+  .svc-open {
+    text-align: left;
+    max-width: 100%;
   }
   .svc-desc {
     display: none; /* the drawer shows it */
@@ -227,11 +233,19 @@
   .svc-notes {
     min-width: 0;
   }
+  .svc-notes .svc-badge {
+    white-space: normal; /* "Needs restart" wraps to two lines instead of widening the table */
+  }
   .svc-ctl {
     white-space: normal;
   }
   .svc-menu-items {
-    max-width: 11rem;
+    max-width: 7.5rem;
+  }
+  .svc-menu-items .btn {
+    flex: 1 1 100%;
+    white-space: normal; /* "Disable at boot and stop" wraps inside the menu */
+    text-align: left;
   }
   .svc-drawer {
     width: 100vw;

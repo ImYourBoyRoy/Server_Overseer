@@ -14,6 +14,10 @@ pub const MAX_TASKS: usize = 20;
 pub const MAX_NAMES_PER_TASK: usize = 32;
 pub const MAX_TITLE: usize = 80;
 pub const MAX_NOTE: usize = 500;
+/// At most this many owner protection rules, a pattern's longest length, and a rule's reason.
+pub const MAX_PROTECT_RULES: usize = 64;
+pub const MAX_PROTECT_PATTERN: usize = 64;
+pub const MAX_PROTECT_WHY: usize = 80;
 
 fn err<T>(msg: impl Into<String>) -> Result<T, ProtoError> {
     Err(ProtoError(msg.into()))
@@ -139,6 +143,67 @@ pub struct Task {
     pub added_at: u64,
 }
 
+/// One protection rule the owner of a host added (`overseer service protect add`, the Rules tab). It can only add
+/// protection or raise a level: the merge with the built-in table takes the stronger one, so no rule removes a built-in entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectRule {
+    /// A unit name pattern: letters, digits and `: _ . @ \\ * -`, ending in `.service`, `.timer`, `.socket`, `.path` or `*`.
+    /// `net-*` covers the stem (service, socket, timer and path); `net-*.service` only that kind.
+    pub pattern: String,
+    pub level: crate::services::ProtectionLevel,
+    /// The sentence shown to anyone who is refused or warned (at most 80 plain characters).
+    #[serde(default)]
+    pub why: String,
+}
+
+/// What the owner decided about services on this host. Written to the policy only when non-empty, so a policy without rules
+/// is byte-for-byte what an older daemon (which refuses unknown keys) reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceRules {
+    #[serde(default)]
+    pub protect: Vec<ProtectRule>,
+}
+
+impl ServiceRules {
+    pub fn is_empty(&self) -> bool {
+        self.protect.is_empty()
+    }
+
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.protect.len() > MAX_PROTECT_RULES {
+            return err(format!("at most {MAX_PROTECT_RULES} protection rules"));
+        }
+        for (i, r) in self.protect.iter().enumerate() {
+            valid_protect_pattern(&r.pattern)?;
+            if r.why.chars().count() > MAX_PROTECT_WHY || r.why.chars().any(char::is_control) {
+                return err(format!("the reason for {:?} must be at most {MAX_PROTECT_WHY} plain characters", r.pattern));
+            }
+            if self.protect[..i].iter().any(|o| o.pattern.eq_ignore_ascii_case(&r.pattern)) {
+                return err(format!("{:?} is listed twice; keep one rule per pattern", r.pattern));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A protection pattern: 1 to 64 bytes of `[A-Za-z0-9:_.@\\*-]`, at most one `*` for every 8 characters, ending in a unit
+/// kind or `*`. Anything else is "not a unit name pattern".
+pub fn valid_protect_pattern(p: &str) -> Result<(), ProtoError> {
+    let ok_chars = p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '@' | '\\' | '*' | '-'));
+    let ends = p.ends_with('*') || [".service", ".timer", ".socket", ".path"].iter().any(|k| p.ends_with(k));
+    let stars = p.matches('*').count();
+    if p.is_empty() || p.len() > MAX_PROTECT_PATTERN || !ok_chars || !ends || stars > p.len().div_ceil(8)
+        || p.starts_with('-')
+        // `*` or `a*` would protect nearly everything: a rule names a unit, or a family of at least three letters
+        || p.chars().filter(|c| *c != '*').count() < 3
+    {
+        return err("that is not a unit name pattern");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -147,6 +212,9 @@ pub struct Policy {
     pub before_reboot: Vec<Task>,
     #[serde(default)]
     pub after_reboot: Vec<Task>,
+    /// The owner's own service rules. Absent unless there is something in it.
+    #[serde(default, skip_serializing_if = "ServiceRules::is_empty")]
+    pub services: ServiceRules,
 }
 
 fn plain(s: &str, allow_newline: bool) -> bool {
@@ -284,6 +352,7 @@ impl Task {
 impl Policy {
     pub fn validate(&self) -> Result<(), ProtoError> {
         self.busy.validate()?;
+        self.services.validate()?;
         for (list, name, fits) in [
             (&self.before_reboot, "before a reboot", TaskKind::before_ok as fn(&TaskKind) -> bool),
             (&self.after_reboot, "after a reboot", TaskKind::after_ok),
@@ -472,6 +541,7 @@ mod tests {
                 task("calm", TaskKind::WaitIdle { max_minutes: 30 }),
             ],
             after_reboot: vec![task("start-vms", TaskKind::StartVms { names: vec!["macOS".into()] })],
+            services: ServiceRules::default(),
         }
     }
 
@@ -479,7 +549,9 @@ mod tests {
     fn the_default_and_a_sensible_policy_are_valid() {
         BusyRules::default().validate().unwrap();
         policy().validate().unwrap();
-        Policy { busy: BusyRules::default(), before_reboot: vec![], after_reboot: vec![] }.validate().unwrap();
+        Policy { busy: BusyRules::default(), before_reboot: vec![], after_reboot: vec![], services: ServiceRules::default() }
+            .validate()
+            .unwrap();
     }
 
     #[test]
@@ -527,7 +599,7 @@ mod tests {
     }
 
     fn policy_empty() -> Policy {
-        Policy { busy: BusyRules::default(), before_reboot: vec![], after_reboot: vec![] }
+        Policy { busy: BusyRules::default(), before_reboot: vec![], after_reboot: vec![], services: ServiceRules::default() }
     }
 
     #[test]

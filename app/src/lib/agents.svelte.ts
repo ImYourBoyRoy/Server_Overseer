@@ -3,7 +3,7 @@
 
 import { approvalDecide, approvalSetMode, approvalsGet } from './api.ts';
 import { notify } from './notify.ts';
-import type { AgentRequest, ApprovalBook, ApprovalMode } from './types.ts';
+import type { AgentRequest, ApprovalBook, ApprovalMode, ModeClass } from './types.ts';
 
 class AgentStore {
   book = $state<ApprovalBook>({ modes: {}, requests: [] });
@@ -21,7 +21,7 @@ class AgentStore {
     return this.book.requests.filter((r) => r.state !== 'pending').sort((a, b) => b.requested_at - a.requested_at).slice(0, 20);
   }
 
-  modeOf(host: string, cls: 'apply' | 'restart'): ApprovalMode {
+  modeOf(host: string, cls: ModeClass): ApprovalMode {
     return this.book.modes[host]?.[cls] ?? 'ask';
   }
 
@@ -59,7 +59,7 @@ class AgentStore {
     }
   }
 
-  async setMode(host: string, cls: 'apply' | 'restart', mode: ApprovalMode): Promise<void> {
+  async setMode(host: string, cls: ModeClass, mode: ApprovalMode): Promise<void> {
     try {
       this.book = await approvalSetMode(host, cls, mode);
     } catch (e) {

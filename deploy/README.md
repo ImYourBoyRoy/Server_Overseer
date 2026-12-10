@@ -90,6 +90,7 @@ The host keeps one policy (`/var/lib/overseer/policy.json`, root only, with a re
   VMs, logins). With the rule set to *block*, a reboot or service restart is refused while the host is busy, whoever asks.
 - **Before-reboot tasks** run in order, then the engine reboots: wait until idle, shut down VMs (asked to stop and waited
   for, never forced), stop containers, run a hook. A failed task stops the reboot unless it is set to carry on.
+- **Service protection rules (`services/3`).** The owner's own rules (`overseer service protect add ...`, or the app's Rules tab) live under a `services` key of the same file. The key is **written only when there is at least one rule**, so a policy without rules is exactly what an older daemon reads. **Downgrade note:** an older daemon (before `services/3`) refuses a `policy.json` that has a `services` key, so remove the rules (`overseer service protect remove ...`) before installing an older bundle. The approval book (`modes`) also gained a `service` mode that an older binary drops when it rewrites the book; the missing mode reads back as ask, which is the safe side.
 - **After-reboot tasks** are armed just before the reboot. When the executor starts and the boot id has changed, they run
   once as a job named "after-reboot tasks" (start VMs or containers, run a hook). A reboot that fails disarms them.
 - A **hook** is an executable in `/etc/overseer/hooks/`, owned by root and not writable by anyone else. The policy can only

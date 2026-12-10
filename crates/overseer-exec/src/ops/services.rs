@@ -1,4 +1,4 @@
-//! The service manager, executor side (`docs/SERVICES_MANAGER.md`, phases S0 and S1).
+//! The service manager, executor side (`docs/SERVICES_MANAGER.md`, phases S0 to S3).
 //!
 //! * Reads: `ListUnits` (two `systemctl` calls for the whole list), `ReadUnit` (one resolution plus the unit text) and
 //!   `ReadJournal` (one fixed `journalctl`, redacted and cleaned). None of them takes the job slot or the run lock, so they
@@ -8,6 +8,10 @@
 //!   canonical `Id`, the post-condition read back, and, for the disruptive verbs (`restart`, `stop`, `disable --now`), the
 //!   run lock, the busy rules, the fleet policy's `graceful docker` stop, the collateral check on the lifelines and the
 //!   `require-service` re-check: the same pipeline the restart verdict uses.
+//!
+//! The lifelines (`ssh`, `sshd`, `tailscaled`) and the units the owner marked `guarded` allow only start, reload, reset-failed and
+//! the guarded restart of `ops/guards.rs`; everything that could cut the host off (stop, disable, edits, a restart of what they
+//! depend on) is refused before a job exists.
 //!
 //! Nothing here sends a signal, runs `kill`, `mask`, `isolate` or anything but the literal verbs of `ServiceAction`, and
 //! every verb is followed by `--` and the canonical unit name.
@@ -20,7 +24,8 @@ use crate::store;
 use overseer_proto::services::{
     ActionKey, ActionState, Dependents, HostRules, JOURNAL_DEFAULT_LINES, JOURNAL_LINE_CHARS, JOURNAL_MAX_BYTES, LIST_DEFAULT, LIST_MAX,
     LIST_MAX_BYTES, Params, PolicyNote, ProtectionLevel, ProtectionNote, RESERVED_PORTS, ReasonCode, Structure, UnitFacts, UnitFilter,
-    UnitKind, UnitRow, action_state, allowed_actions, protection_by_name, reason_words, refusal_for, render, resolve_protection, stem_of,
+    UnitKind, UnitRow, action_state, allowed_actions, guarded_allows, protection_by_name, reason_words, refusal_for, render,
+    resolve_protection, stem_of,
 };
 use overseer_proto::{
     ControllableUnit, ErrorCode, JobId, JournalLine, MAX_UNIT_TEXT, OVERRIDE_MARK, Operation, Reply, ServiceAction, UnitInfo,
@@ -65,6 +70,8 @@ pub(super) struct ManagerPlan {
     require: Vec<String>,
     /// `graceful docker` applies: seconds `docker stop` waits.
     docker_stop_secs: Option<u64>,
+    /// A guarded restart: its rescue timer was armed for this job before the verb ran; a verified restart cancels it.
+    guarded: bool,
 }
 
 /// What systemd and the host say about one unit, and what that means for what may be done to it.
@@ -76,6 +83,8 @@ struct Assessed {
     plain: Option<ProtectionNote>,
     /// The same plus the units a stop would take down with it (for stop-like actions).
     stopping: Option<ProtectionNote>,
+    /// The fleet policy requires this unit to be running (`require-service`): every action on it is a critical request.
+    required: bool,
 }
 
 impl Assessed {
@@ -87,7 +96,7 @@ impl Assessed {
     }
 
     fn state_of(&self, action: ActionKey) -> ActionState {
-        action_state(&self.structure, self.note_for(action), action)
+        action_state(&self.structure, self.note_for(action), action, self.required)
     }
 }
 
@@ -344,8 +353,20 @@ impl Executor {
         Dependents { units: all, complete: frontier.is_empty() }
     }
 
+    /// What this host's rules add to the built-in protection: the fleet policy's `require-service` units and the owner's
+    /// `services.protect` rules (the saved policy). A file that cannot be read stops a disruptive request with the reason: a
+    /// rule that cannot be read is never treated as absent.
     async fn host_rules(&self) -> Result<HostRules, Failure> {
-        Ok(HostRules { require_services: self.fleet_policy().await?.require_services })
+        let require_services = self.fleet_policy().await?.require_services;
+        let policy = self.load_policy_strict().map_err(|m| fail(ErrorCode::Unavailable, m))?;
+        Ok(HostRules { require_services, protect: policy.services.protect })
+    }
+
+    /// For reads and gentle verbs: whatever can be read is used, and the rest is left out (a note says so where it is shown).
+    async fn host_rules_lenient(&self) -> HostRules {
+        let require_services = self.fleet_policy().await.map(|p| p.require_services).unwrap_or_default();
+        let protect = self.load_policy_strict().map(|p| p.services.protect).unwrap_or_default();
+        HostRules { require_services, protect }
     }
 
     /// Resolve one unit and decide its protection. `with_dependents` also reads the closure (for stop-like verbs).
@@ -376,11 +397,12 @@ impl Executor {
             reserved_ports,
         };
         let plain = resolve_protection(unit, &facts, rules);
+        let required = rules.requires(unit, &facts);
         if with_dependents {
             facts.dependents = Some(self.dependents_of(&id).await);
         }
         let stopping = if with_dependents { resolve_protection(unit, &facts, rules) } else { plain.clone() };
-        Ok(Assessed { id, names, structure, plain, stopping })
+        Ok(Assessed { id, names, structure, plain, stopping, required })
     }
 
     // ---- the action ---------------------------------------------------------------------------------------------
@@ -392,18 +414,27 @@ impl Executor {
         action: ServiceAction,
     ) -> Result<Reply, Failure> {
         let name = unit.as_str();
+        let key = ActionKey::from(action);
         // Protection by name needs no systemctl call at all, so a protected unit is refused before anything is read or run.
-        if let Some(n) = protection_by_name(name).filter(|n| n.level >= ProtectionLevel::Guarded) {
+        // A guarded one (a lifeline) refuses everything but start, reload, reset-failed and the guarded restart.
+        if let Some(n) = protection_by_name(name)
+            .filter(|n| n.level == ProtectionLevel::Blocked || (n.level == ProtectionLevel::Guarded && !guarded_allows(key)))
+        {
             return Err(refused(name, n.reason, n.via.as_deref(), false));
         }
         let disruptive = matches!(action, ServiceAction::Restart | ServiceAction::Stop | ServiceAction::DisableNow);
         // A policy file with a typo stops a disruptive request here, with file and line, as it stops a restart. For the
         // gentler verbs it only means the required-services warning is not available.
-        let rules = if disruptive { self.host_rules().await? } else { self.host_rules().await.unwrap_or_default() };
+        let rules = if disruptive { self.host_rules().await? } else { self.host_rules_lenient().await };
         let seen = self.assess(name, disruptive, &rules).await?;
-        let state = seen.state_of(ActionKey::from(action));
+        let state = seen.state_of(key);
         if !state.allowed {
             return Err(refused(name, state.reason.unwrap_or(ReasonCode::Unknown), state.via.as_deref(), false));
+        }
+        // The guarded restart: the checks run now, before a job exists, so a failure changes nothing.
+        let guarded = action == ServiceAction::Restart && state.reason == Some(ReasonCode::GuardedRestart);
+        if guarded {
+            self.guard_preflight(name, &seen.id).await?;
         }
         let run_lock = if disruptive { Some(self.take_run_lock()?) } else { None };
         if disruptive {
@@ -413,7 +444,12 @@ impl Executor {
         if let Some(l) = run_lock {
             self.hold_run_lock(&job, l);
         }
-        match self.manager_plan(name, &seen, action, disruptive, &rules).await {
+        // The rescue timer is armed before the restart is allowed to start; if it cannot be, nothing runs.
+        if guarded && let Err(f) = self.guard_arm(&job, name, &seen.id).await {
+            self.abort(&job);
+            return Err(f);
+        }
+        match self.manager_plan(name, &seen, action, disruptive, &rules, guarded).await {
             Ok(plan) => {
                 let label = format!("service {} {name}", action.cli());
                 let step = Planned {
@@ -425,6 +461,9 @@ impl Executor {
                 Ok(self.start(job, vec![step]))
             }
             Err(f) => {
+                if guarded {
+                    self.guard_disarm(&job).await;
+                }
                 self.abort(&job);
                 Err(f)
             }
@@ -438,6 +477,7 @@ impl Executor {
         action: ServiceAction,
         disruptive: bool,
         rules: &HostRules,
+        guarded: bool,
     ) -> Result<ManagerPlan, Failure> {
         let mut docker_stop_secs = None;
         if disruptive && !matches!(action, ServiceAction::DisableNow) || action == ServiceAction::DisableNow {
@@ -455,7 +495,7 @@ impl Executor {
         } else {
             vec![]
         };
-        Ok(ManagerPlan { unit: name.to_string(), id: seen.id.clone(), action, disruptive, require, docker_stop_secs })
+        Ok(ManagerPlan { unit: name.to_string(), id: seen.id.clone(), action, disruptive, require, docker_stop_secs, guarded })
     }
 
     /// The job: containers (when the rule says so), the verb on the canonical `Id`, the post-condition, the collateral check
@@ -497,12 +537,27 @@ impl Executor {
                 log(format!("started {} container(s) again", stopped.len()));
             }
         }
+        let mut unit_ok = false;
         match verb {
             Err(why) => problems.push(format!("{} failed ({why})", plan.action.cli())),
             Ok(()) => match self.verify_action(plan).await {
-                Ok(line) => log(line),
+                Ok(line) => {
+                    log(line);
+                    unit_ok = true;
+                }
                 Err(why) => problems.push(why),
             },
+        }
+        if plan.guarded {
+            if unit_ok {
+                self.guard_disarm(id).await;
+                log("the unit is running again: the safety timer was cancelled".into());
+            } else {
+                log(format!(
+                    "the safety timer stays armed: {} is started again by this host about {} s after the restart began, unless it is already running",
+                    plan.unit, self.cfg.guard_rescue_secs
+                ));
+            }
         }
         if plan.disruptive {
             problems.extend(self.collateral(id, plan, &lifelines).await);
@@ -631,7 +686,7 @@ impl Executor {
         let mine = ours.as_deref().is_none_or(|t| t.starts_with(OVERRIDE_MARK));
         foreign |= !mine;
 
-        let rules = self.host_rules().await.unwrap_or_default();
+        let rules = self.host_rules_lenient().await;
         let seen = self.assess(unit.as_str(), true, &rules).await?;
         let blocked = seen.plain.as_ref().filter(|n| n.level >= ProtectionLevel::Guarded);
         let (editable, edit_note) = if let Some(n) = blocked {
@@ -684,12 +739,7 @@ impl Executor {
             transient: seen.structure.transient,
             needs_restart: flags.as_ref().ok().map(|set| set.contains(&seen.id) || set.contains(unit.as_str())),
             protection: seen.plain.clone(),
-            policy_notes: seen
-                .plain
-                .iter()
-                .filter(|n| n.reason == ReasonCode::RequiredService)
-                .map(|n| PolicyNote { reason: n.reason, via: n.via.clone() })
-                .collect(),
+            policy_notes: if seen.required { vec![PolicyNote { reason: ReasonCode::RequiredService, via: None }] } else { vec![] },
             actions,
         })
     }
@@ -714,7 +764,8 @@ impl Executor {
         if let Some(n) = protection_by_name(unit.as_str()).filter(|n| n.level >= ProtectionLevel::Guarded) {
             return Err(refused(unit.as_str(), n.reason, n.via.as_deref(), true));
         }
-        let rules = self.host_rules().await.unwrap_or_default();
+        // A rule that cannot be read stops the edit: an override is never saved on a guess about what the owner protected.
+        let rules = self.host_rules().await?;
         let seen = match self.assess(unit.as_str(), false, &rules).await {
             Ok(s) => s,
             Err(f) if f.code == ErrorCode::Refused => return Ok(()), // a missing unit is reported by the edit itself
@@ -778,7 +829,7 @@ impl Executor {
                     "this host's update rules could not be read, so required services are not marked ({})",
                     first_line(&f.message)
                 ));
-                HostRules::default()
+                self.host_rules_lenient().await
             }
         };
         let flags = if filter.wants_restart_flags() {
@@ -843,7 +894,7 @@ impl Executor {
                 needs_restart: flags.as_ref().map(|set| set.contains(&name)),
                 template: structure.template,
                 transient,
-                allowed: allowed_actions(&structure, protection.as_ref()),
+                allowed: allowed_actions(&structure, protection.as_ref(), rules.requires(&name, &facts)),
                 protection,
                 name,
             });
@@ -884,7 +935,7 @@ impl Executor {
                 needs_restart: flags.as_ref().map(|_| false),
                 template: structure.template,
                 transient: false,
-                allowed: allowed_actions(&structure, protection.as_ref()),
+                allowed: allowed_actions(&structure, protection.as_ref(), rules.requires(&name, &facts)),
                 protection,
                 name,
             });

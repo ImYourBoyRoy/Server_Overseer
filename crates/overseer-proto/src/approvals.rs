@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 pub const EXPIRY_SECS: u64 = 30 * 60;
 /// At most this many requests wait at once, and this many are kept in all.
 pub const MAX_PENDING: usize = 50;
+/// One agent cannot fill the list for a host: at most this many service requests wait for one host, and at most
+/// [`MAX_SERVICE_PER_MINUTE`] are filed for one host in a minute (the executor cannot tell agents apart, so the gateway limits).
+pub const MAX_PENDING_SERVICE_PER_HOST: usize = 10;
+pub const MAX_SERVICE_PER_MINUTE: usize = 20;
 pub const MAX_KEPT: usize = 200;
 const MAX_REASON: usize = 300;
 
@@ -40,9 +44,39 @@ pub enum Mode {
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     Apply,
+    /// Start, restart, reload and clear a failure of an ordinary unit; the restart verdict's `RestartServices`, `Reboot`, `Shutdown`.
     Restart,
     /// Who may call the daemon and which account it runs as. Always asks a person: there is no auto mode for it.
     Access,
+    /// Stop, enable, disable and their `--now` forms of an ordinary unit. Ask by default, may be `auto`. Added with the
+    /// service manager's S2: before it these were `restart`, so a host with `restart = auto` now waits for a person here
+    /// unless `service = auto` is set as well.
+    Service,
+    /// What is not undone by the next update run or reboot: a restart or stop of a careful or guarded unit, anything on a
+    /// unit the update rules require, every override edit. Always asks a person: there is no auto mode for it.
+    Critical,
+}
+
+impl Class {
+    /// How strict a class is for the service classes (`restart` < `service` < `critical`), so the gateway can file a
+    /// request in the stricter of two answers. Other classes rank by their own order.
+    pub fn stricter(self, other: Class) -> Class {
+        fn rank(c: Class) -> u8 {
+            match c {
+                Class::Apply => 0,
+                Class::Restart => 1,
+                Class::Service => 2,
+                Class::Access => 3,
+                Class::Critical => 4,
+            }
+        }
+        if rank(other) > rank(self) { other } else { self }
+    }
+
+    /// Whether this class has a mode a person can set. `access` and `critical` do not: they always wait.
+    pub fn has_mode(self) -> bool {
+        !matches!(self, Class::Access | Class::Critical)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -51,6 +85,10 @@ pub struct Modes {
     pub apply: Mode,
     #[serde(default)]
     pub restart: Mode,
+    /// The mode of the `service` class. A book written before it existed reads as `ask` (an older binary rewriting the book
+    /// drops the field, which also resets to `ask`: both fail safe).
+    #[serde(default)]
+    pub service: Mode,
 }
 
 impl Modes {
@@ -58,7 +96,8 @@ impl Modes {
         match class {
             Class::Apply => self.apply,
             Class::Restart => self.restart,
-            Class::Access => Mode::Ask,
+            Class::Service => self.service,
+            Class::Access | Class::Critical => Mode::Ask,
         }
     }
 }
@@ -110,17 +149,33 @@ pub struct Book {
     pub requests: Vec<Request>,
 }
 
-/// Which class an agent request is in, or `None` when agents may not ask for it at all (editing a policy or an
-/// override, holding, resuming or interrupting the queue, and every read, which needs no approval).
+/// Which class an agent request is in, or `None` when agents may not ask for it at all (editing a policy, holding, resuming
+/// or interrupting the queue, and every read, which needs no approval). For a service action this is the **lower bound from
+/// the unit's name alone**: the gateway reads the unit from the host and files the request in the stricter of this and the
+/// host's own answer (`ActionState.class`), because the host also knows aliases, owner rules and required services.
 pub fn class_of(op: &Operation) -> Option<Class> {
     match op {
         Operation::Apply { .. } => Some(Class::Apply),
-        Operation::RestartServices { .. } | Operation::Reboot { .. } | Operation::Shutdown { .. } | Operation::ServiceControl { .. } => {
-            Some(Class::Restart)
+        Operation::Reboot { .. } | Operation::Shutdown { .. } => Some(Class::Restart),
+        // The verdict's restart list is, by name, restart-class unless a unit on it is careful or protected. An empty list means
+        // "everything the verdict calls restartable": the gateway reads the verdict and decides (`RestartServices []` is
+        // otherwise a restart of Docker under `restart = auto`).
+        Operation::RestartServices { units } => {
+            let careful = units.iter().any(|u| crate::services::protection_by_name(u.as_str()).is_some());
+            Some(if careful { Class::Critical } else { Class::Restart })
         }
+        Operation::ServiceControl { unit, action } => {
+            Some(crate::services::class_by_name(unit.as_str(), crate::services::ActionKey::from(*action)))
+        }
+        Operation::SetOverride { .. } | Operation::RemoveOverride { .. } => Some(Class::Critical),
         Operation::SetAccess { .. } | Operation::SetAccount { .. } => Some(Class::Access),
         _ => None,
     }
+}
+
+/// Whether the operation is one of the service manager's changes, which count toward the per-host caps.
+fn is_service_change(op: &Operation) -> bool {
+    matches!(op, Operation::ServiceControl { .. } | Operation::SetOverride { .. } | Operation::RemoveOverride { .. })
 }
 
 pub fn config_dir() -> PathBuf {
@@ -220,12 +275,16 @@ impl Store {
         if class == Class::Access {
             return Err("account and access changes always wait for a person; they have no auto mode".into());
         }
+        if class == Class::Critical {
+            return Err("critical changes (restarting a careful or guarded service, a settings override, anything on a required service) always wait for a person; they have no auto mode".into());
+        }
         self.with(|b| {
             let m = b.modes.entry(host.to_string()).or_default();
             match class {
                 Class::Apply => m.apply = mode,
                 Class::Restart => m.restart = mode,
-                Class::Access => {}
+                Class::Service => m.service = mode,
+                Class::Access | Class::Critical => {}
             }
             if *m == Modes::default() {
                 b.modes.remove(host);
@@ -233,9 +292,18 @@ impl Store {
         })
     }
 
-    /// File a request. An identical one already waiting is returned instead, so an agent cannot flood the list.
+    /// File a request in the class [`class_of`] gives it. An identical one already waiting is returned instead, so an agent
+    /// cannot flood the list.
     pub fn submit(&self, host: &str, op: Operation, reason: &str, now: u64) -> Result<Request, String> {
         let class = class_of(&op).ok_or("agents may not ask for that operation")?;
+        self.submit_in(host, op, class, reason, now)
+    }
+
+    /// File a request in an explicit class (the gateway's stricter answer for a service action). The class can only be as
+    /// strict as, or stricter than, the one [`class_of`] gives: a caller cannot file a request in a lower one.
+    pub fn submit_in(&self, host: &str, op: Operation, class: Class, reason: &str, now: u64) -> Result<Request, String> {
+        let floor = class_of(&op).ok_or("agents may not ask for that operation")?;
+        let class = floor.stricter(class);
         if host.is_empty() || host.len() > 64 {
             return Err("unknown host".into());
         }
@@ -247,6 +315,7 @@ impl Store {
             if b.requests.iter().filter(|r| r.state == State::Pending).count() >= MAX_PENDING {
                 return Err(format!("{MAX_PENDING} requests are already waiting; a person must decide some first"));
             }
+            service_caps(b, host, &op, now, true)?;
             let r = Request {
                 id: random_id(),
                 host: host.to_string(),
@@ -271,7 +340,19 @@ impl Store {
     /// File a request that runs at once (`auto`): recorded as approved by `auto`, and the caller runs it.
     pub fn submit_auto(&self, host: &str, op: Operation, reason: &str, now: u64) -> Result<Request, String> {
         let class = class_of(&op).ok_or("agents may not ask for that operation")?;
+        self.submit_auto_in(host, op, class, reason, now)
+    }
+
+    /// [`Store::submit_auto`] in an explicit class. Refused for a class that has no auto mode, so a `critical` request can
+    /// never be recorded as run without a person.
+    pub fn submit_auto_in(&self, host: &str, op: Operation, class: Class, reason: &str, now: u64) -> Result<Request, String> {
+        let floor = class_of(&op).ok_or("agents may not ask for that operation")?;
+        let class = floor.stricter(class);
+        if !class.has_mode() {
+            return Err("that request always waits for a person; it cannot run automatically".into());
+        }
         self.with(|b| {
+            service_caps(b, host, &op, now, false)?;
             let r = Request {
                 id: random_id(),
                 host: host.to_string(),
@@ -289,8 +370,8 @@ impl Store {
             };
             b.requests.push(r.clone());
             trim(b);
-            r
-        })
+            Ok(r)
+        })?
     }
 
     /// Approve or deny a waiting request. Only the caller that sees `Approved` returned may run it; a second
@@ -332,6 +413,28 @@ impl Store {
     pub fn get(&self, id: &str, now: u64) -> Result<Option<Request>, String> {
         Ok(self.load(now)?.requests.into_iter().find(|r| r.id == id))
     }
+}
+
+/// The per-host limits on service requests: how many may wait for one host (only for requests that wait), and how many may be
+/// filed for one host in a minute (waiting or automatic alike).
+fn service_caps(b: &Book, host: &str, op: &Operation, now: u64, waits: bool) -> Result<(), String> {
+    if !is_service_change(op) {
+        return Ok(());
+    }
+    if waits
+        && b.requests.iter().filter(|r| r.state == State::Pending && r.host == host && is_service_change(&r.op)).count()
+            >= MAX_PENDING_SERVICE_PER_HOST
+    {
+        return Err(format!(
+            "{MAX_PENDING_SERVICE_PER_HOST} service requests are already waiting for this host; a person must decide some first"
+        ));
+    }
+    if b.requests.iter().filter(|r| r.host == host && is_service_change(&r.op) && now < r.requested_at.saturating_add(60)).count()
+        >= MAX_SERVICE_PER_MINUTE
+    {
+        return Err(format!("more than {MAX_SERVICE_PER_MINUTE} service requests for this host in a minute; wait a little"));
+    }
+    Ok(())
 }
 
 fn expire(b: &mut Book, now: u64) {
@@ -474,6 +577,100 @@ mod tests {
             s.submit(&format!("h{i}"), apply(), "", 0).unwrap();
         }
         assert!(s.submit("one-more", apply(), "", 0).unwrap_err().contains("already waiting"));
+    }
+
+    fn svc(unit: &str, action: ServiceAction) -> Operation {
+        Operation::ServiceControl { unit: crate::ControllableUnit::new(unit).unwrap(), action }
+    }
+
+    #[test]
+    fn service_actions_are_filed_in_the_restart_service_or_critical_class_by_what_they_touch() {
+        use ServiceAction::*;
+        for a in [Start, Restart, Reload, ResetFailed] {
+            assert_eq!(class_of(&svc("cups.service", a)), Some(Class::Restart), "{a:?}");
+        }
+        for a in [Stop, Enable, EnableNow, Disable, DisableNow] {
+            assert_eq!(class_of(&svc("cups.service", a)), Some(Class::Service), "{a:?}");
+            assert_eq!(class_of(&svc("docker.service", a)), Some(Class::Critical), "{a:?}: a careful unit");
+        }
+        assert_eq!(class_of(&svc("docker.service", Restart)), Some(Class::Critical));
+        assert_eq!(class_of(&svc("ssh.service", Restart)), Some(Class::Critical), "the guarded restart");
+        assert_eq!(class_of(&svc("docker.service", Start)), Some(Class::Restart));
+        let set = Operation::SetOverride {
+            unit: crate::ControllableUnit::new("cups.service").unwrap(),
+            settings: vec![crate::UnitSetting::new(crate::SettingSection::Service, "Nice", "5").unwrap()],
+        };
+        assert_eq!(class_of(&set), Some(Class::Critical));
+        assert_eq!(
+            class_of(&Operation::RemoveOverride { unit: crate::ControllableUnit::new("cups.service").unwrap() }),
+            Some(Class::Critical)
+        );
+        // the verdict's restart list is critical when a unit on it is careful (and the empty list is expanded by the gateway)
+        let units = |l: &[&str]| Operation::RestartServices { units: l.iter().map(|u| crate::UnitName::new(*u).unwrap()).collect() };
+        assert_eq!(class_of(&units(&["cups.service"])), Some(Class::Restart));
+        assert_eq!(class_of(&units(&["cups.service", "docker.service"])), Some(Class::Critical));
+        assert_eq!(class_of(&units(&[])), Some(Class::Restart));
+        // the policy (so the owner's protection rules) is never an agent request
+        assert_eq!(class_of(&Operation::GetPolicy {}), None);
+    }
+
+    #[test]
+    fn critical_has_no_auto_mode_and_service_has_its_own_and_an_older_book_reads_as_ask() {
+        let (_d, s) = store();
+        assert!(s.set_mode("a", Class::Critical, Mode::Auto).unwrap_err().contains("no auto mode"));
+        assert_eq!(s.mode("a", Class::Critical).unwrap(), Mode::Ask);
+        // a host set to `restart = auto` before the service class existed: stop and disable now wait for a person
+        std::fs::write(s.path(), r#"{"modes":{"a":{"apply":"ask","restart":"auto"}},"requests":[]}"#).unwrap();
+        assert_eq!(s.mode("a", Class::Restart).unwrap(), Mode::Auto);
+        assert_eq!(s.mode("a", Class::Service).unwrap(), Mode::Ask, "the tightening: service changes ask until chosen");
+        s.set_mode("a", Class::Service, Mode::Auto).unwrap();
+        assert_eq!((s.mode("a", Class::Service).unwrap(), s.mode("a", Class::Restart).unwrap()), (Mode::Auto, Mode::Auto));
+        s.set_mode("a", Class::Restart, Mode::Ask).unwrap();
+        s.set_mode("a", Class::Service, Mode::Ask).unwrap();
+        assert!(s.load(0).unwrap().modes.is_empty());
+        // an `auto` record of a critical request is refused outright
+        let set = Operation::RemoveOverride { unit: crate::ControllableUnit::new("cups.service").unwrap() };
+        assert!(s.submit_auto("a", set, "x", 0).unwrap_err().contains("always waits for a person"));
+    }
+
+    #[test]
+    fn a_request_can_be_filed_in_a_stricter_class_but_never_a_looser_one() {
+        let (_d, s) = store();
+        let r = s.submit_in("a", svc("cups.service", ServiceAction::Stop), Class::Critical, "", 0).unwrap();
+        assert_eq!(r.class, Class::Critical, "the host knows the unit is required: the stricter class stands");
+        let r = s.submit_in("a", svc("docker.service", ServiceAction::Stop), Class::Restart, "", 0).unwrap();
+        assert_eq!(r.class, Class::Critical, "a caller cannot file a careful unit in a looser class");
+    }
+
+    #[test]
+    fn one_agent_cannot_fill_a_hosts_list_or_flood_it() {
+        let (_d, s) = store();
+        for i in 0..MAX_PENDING_SERVICE_PER_HOST {
+            s.submit("a", svc(format!("u{i}.service").as_str(), ServiceAction::Restart), "", i as u64 * 5).unwrap();
+        }
+        let err = s.submit("a", svc("one-more.service", ServiceAction::Restart), "", 100).unwrap_err();
+        assert!(err.contains("already waiting for this host"), "{err}");
+        // another host is not affected, and an apply request is not a service request
+        s.submit("b", svc("u.service", ServiceAction::Restart), "", 100).unwrap();
+        s.submit("a", apply(), "", 100).unwrap();
+        // a decided request frees a place
+        let first = s.load(100).unwrap().requests[0].id.clone();
+        s.decide(&first, false, "app", 101).unwrap();
+        s.submit("a", svc("one-more.service", ServiceAction::Restart), "", 102).unwrap();
+    }
+
+    #[test]
+    fn at_most_twenty_service_requests_for_a_host_in_a_minute_automatic_ones_included() {
+        let (_d, s) = store();
+        for i in 0..MAX_SERVICE_PER_MINUTE {
+            s.submit_auto("a", svc(&format!("u{i}.service"), ServiceAction::Start), "", 1_000).unwrap();
+        }
+        let err = s.submit_auto("a", svc("late.service", ServiceAction::Start), "", 1_030).unwrap_err();
+        assert!(err.contains("in a minute"), "{err}");
+        assert!(s.submit("a", svc("late.service", ServiceAction::Start), "", 1_030).unwrap_err().contains("in a minute"));
+        // a minute later it is allowed again, and another host was never affected
+        s.submit_auto("a", svc("late.service", ServiceAction::Start), "", 1_061).unwrap();
+        s.submit_auto("b", svc("u.service", ServiceAction::Start), "", 1_030).unwrap();
     }
 
     #[test]

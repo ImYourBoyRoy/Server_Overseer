@@ -2,6 +2,7 @@
 //! what the client wants, this module decides whether that is allowed right now.
 
 mod accounts;
+mod guards;
 mod restart;
 mod schedule;
 mod services;

@@ -156,6 +156,19 @@ impl Executor {
         read.map_or((0, Policy::default()), |s| (s.revision, s.policy))
     }
 
+    /// The saved policy, or an error when the file exists and cannot be used (unreadable, not valid JSON, or no longer valid). A
+    /// missing file is the defaults. For what must not be guessed (the owner's protection rules).
+    pub(super) fn load_policy_strict(&self) -> Result<Policy, String> {
+        let text = match std::fs::read_to_string(self.policy_path()) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Policy::default()),
+            Err(e) => return Err(format!("the saved policy could not be read ({e})")),
+        };
+        let stored = serde_json::from_str::<StoredPolicy>(&text).map_err(|e| format!("the saved policy is not valid ({e})"))?;
+        stored.policy.validate().map_err(|e| format!("the saved policy is not valid ({e})"))?;
+        Ok(stored.policy)
+    }
+
     // ---- what is busy ----------------------------------------------------------------------------
 
     async fn census(&self) -> Census {

@@ -119,8 +119,8 @@ test('old daemons: feature gating decides what a window may offer', () => {
   assert.equal(s.hostSupports(['services/2'], 'reset_failed'), true);
   assert.equal(s.oldDaemonSentence('reload'), "This host's Overseer is older than this command (services/2 is missing). Update it, then try again.");
   const r = row({ allowed: ['restart', 'reload', 'reset_failed', 'enable_now', 'stop'] });
-  assert.deepEqual(s.offeredActions(r, ['services/1']), ['restart', 'stop'], 'planned --now forms and too-new actions are not offered');
-  assert.deepEqual(s.offeredActions(r, ['services/2']), ['restart', 'reload', 'reset_failed', 'stop']);
+  assert.deepEqual(s.offeredActions(r, ['services/1']), ['restart', 'stop'], 'too-new actions are not offered');
+  assert.deepEqual(s.offeredActions(r, ['services/2']), ['restart', 'reload', 'reset_failed', 'enable_now', 'stop'], 'the --now forms are offered from services/2');
 });
 
 test('the daemonless list becomes rows: no controls without a daemon, the five old actions with an older one', () => {
@@ -154,4 +154,52 @@ test('whyNoActions gives the table sentence for a protected, masked or template 
   assert.equal(s.whyNoActions(row({ name: 'a@.service', template: true })), 'a@.service is a template. Name an instance, like a@1.service.');
   assert.equal(s.whyNoActions(row()), '');
   assert.equal(s.whyNoActions(row(), { level: 'warn', text: 'x' }), '', 'a warning is not a refusal');
+});
+
+test('the --now forms and override files build their typed operations', () => {
+  assert.deepEqual(s.buildOp('cups.service', 'enable_now'), { op: 'service_control', unit: 'cups.service', action: 'enable_now' });
+  assert.deepEqual(s.buildOverrideSetOp('cups.service', [{ section: 'Service', key: 'Nice', value: ' 5 ' }]), { op: 'set_override', unit: 'cups.service', settings: [{ section: 'Service', key: 'Nice', value: '5' }] });
+  assert.deepEqual(s.buildOverrideRemoveOp('cups.service'), { op: 'remove_override', unit: 'cups.service' });
+});
+
+test('there is no typed phrase; the confirmation of a guarded restart says how it recovers', () => {
+  const g = s.guardedRestartSentence('ssh.service');
+  assert.match(g, /^Restarting ssh\.service may cut your connection for a moment\./);
+  assert.ok(g.includes(`${s.GUARD_RESCUE_SECS} seconds`), 'the table says the number it enforces');
+  assert.equal(s.confirmation('override_remove', { unit: 'a.service' }), "Remove this tool's override file for a.service? It goes back to its packaged settings. a.service is not restarted now.");
+  assert.equal(s.settingsWords([{ section: 'Service', key: 'Nice', value: '' }, { section: 'Unit', key: 'Description', value: 'x' }]), 'Service.Nice reset to its default, Unit.Description = x');
+});
+
+test('approval classes: critical and access never run at once', () => {
+  assert.deepEqual(s.MODE_CLASSES.map((c) => c.id), ['apply', 'restart', 'service']);
+  assert.deepEqual(s.LOCKED_CLASSES.map((c) => c.id), ['critical']);
+  assert.equal(s.classOf([{ action: 'restart', allowed: true, class: 'critical', confirm: 'explicit' }], 'restart'), 'critical');
+  assert.equal(s.classOf(undefined, 'restart'), 'restart');
+});
+
+test('owner rules: patterns are checked like the daemon does, and the key is left out when there are none', () => {
+  for (const ok of ['net-*', 'office-vpn.service', 'a*b.service', 'wg-quick@*.service']) assert.equal(s.patternProblem(ok), '', ok);
+  for (const bad of ['', '*', 'a*', '-x.service', 'x y.service', 'cups', 'x'.repeat(70) + '.service', 'a*b*c*.service']) assert.notEqual(s.patternProblem(bad), '', bad);
+  const policy = { busy: { on_busy: 'warn' as const, rules: [] }, before_reboot: [], after_reboot: [] } as unknown as import('./types.ts').Policy;
+  const rule = { pattern: 'net-*', level: 'guarded' as const, why: 'the network team' };
+  assert.deepEqual(s.rulesOf(s.withRules(policy, [rule])), [rule]);
+  assert.equal(Object.hasOwn(s.withRules(s.withRules(policy, [rule]), []), 'services'), false, 'an empty list writes no services key');
+  assert.deepEqual(s.rulesOf(policy), []);
+});
+
+test('protect set reads the policy first, then writes it back with only the rules changed', async () => {
+  const sent: unknown[] = [];
+  const policy = { busy: { on_busy: 'warn', rules: [] }, before_reboot: [], after_reboot: [] };
+  const send = async (_: string, op: { op: string; policy?: unknown; expect_revision?: number }) => {
+    sent.push(op);
+    if (op.op === 'get_policy') return { kind: 'policy', revision: 4, policy, hooks: [], problems: [] };
+    return { kind: 'policy', revision: 5, policy: op.policy, hooks: [], problems: [] };
+  };
+  const rule = { pattern: 'net-*', level: 'blocked' as const, why: '' };
+  const out = await s.serviceProtectSet('builder', [rule], send as never);
+  assert.equal(out.revision, 5);
+  assert.deepEqual(out.rules, [rule]);
+  assert.equal((sent[1] as { expect_revision: number }).expect_revision, 4);
+  assert.deepEqual((sent[1] as { policy: unknown }).policy, { ...policy, services: { protect: [rule] } });
+  assert.deepEqual((await s.serviceProtectList('builder', send as never)).rules, []);
 });

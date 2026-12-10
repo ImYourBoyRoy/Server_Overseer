@@ -38,12 +38,12 @@ pub enum ReasonCode {
     ViaTrigger,
     ViaDependents,
     ViaDependentsLimit,
-    /// Owner rules (S2).
+    /// The owner's own rule for this host (`Policy.services.protect`); its sentence is the rule's `why`, carried as `via`.
     Owner,
     // Reasons that stand alone (no protection):
-    /// Guarded restart (S2).
-    ConfirmNeeded,
-    ConfirmWrong,
+    /// The care sentence of a guarded restart (the lifelines, and units the owner marked `guarded`): what it may cost and how
+    /// it recovers. There is no typed phrase: the person confirms in a plain dialog or with `--yes`.
+    GuardedRestart,
     PreflightFailed,
     GuardFailed,
     NoSuchUnit,
@@ -205,22 +205,15 @@ pub const REASONS: &[ReasonWords] = &[
         true,
         &["unit"],
     ),
-    w(R::Owner, "owner", "This host's rule: {why}.", "protected: this host's rule", true, &["why"]),
+    // `{via}` is the owner's own sentence (`ProtectRule.why`), carried as the note's `via` like every other "traces to" value.
+    w(R::Owner, "owner", "This host's rule: {via}.", "protected: this host's rule", true, &["via"]),
     w(
-        R::ConfirmNeeded,
-        "confirm_needed",
-        "Restarting {unit} may cut your connection for a moment. To go ahead, send this confirmation exactly: {phrase}",
-        "restart needs confirmation",
+        R::GuardedRestart,
+        "guarded_restart",
+        "Restarting {unit} may cut your connection for a moment. Its settings are checked first, and if it does not come back within 90 seconds this host starts it again by itself.",
+        "restart is guarded",
         false,
-        &["unit", "phrase"],
-    ),
-    w(
-        R::ConfirmWrong,
-        "confirm_wrong",
-        "The confirmation did not match, so nothing was done. It must be exactly: {phrase}",
-        "",
-        false,
-        &["phrase"],
+        &["unit"],
     ),
     w(
         R::PreflightFailed,
@@ -439,8 +432,41 @@ pub fn refusal_for(code: ReasonCode, params: &Params, override_edit: bool) -> St
     }
 }
 
-/// The phrase a guarded restart is confirmed with (S2): `restart ssh.service on builder`. Built here so every surface
-/// compares against the same text.
-pub fn confirm_phrase(action: ServiceAction, unit: &str, host: &str) -> String {
-    format!("{} {unit} on {host}", action.verb())
+/// A sentence a person reads before a change that is not a refusal (what is about to happen, said once for every surface).
+pub struct ConfirmWords {
+    pub id: &'static str,
+    pub sentence: &'static str,
+    pub params: &'static [&'static str],
+}
+
+pub const CONFIRMATIONS: &[ConfirmWords] = &[
+    ConfirmWords {
+        id: "override_set",
+        sentence: "Save these settings for {unit}: {settings}. They replace this tool's current override file for it. {unit} is not restarted now; it uses them from its next start.",
+        params: &["unit", "settings"],
+    },
+    ConfirmWords {
+        id: "override_remove",
+        sentence: "Remove this tool's override file for {unit}? It goes back to its packaged settings. {unit} is not restarted now.",
+        params: &["unit"],
+    },
+];
+
+/// The confirmation sentence `id` with its parameters filled in; an unknown id gives an empty string.
+pub fn confirmation(id: &str, params: &Params) -> String {
+    CONFIRMATIONS.iter().find(|c| c.id == id).map(|c| render(c.sentence, params)).unwrap_or_default()
+}
+
+/// How a list of settings reads inside a confirmation: `Service.Nice = 5, Service.Restart = on-failure`. An empty value is said
+/// as a reset.
+pub fn settings_words(settings: &[(String, String, String)]) -> String {
+    settings
+        .iter()
+        .map(
+            |(section, key, value)| {
+                if value.is_empty() { format!("{section}.{key} reset to its default") } else { format!("{section}.{key} = {value}") }
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
 }

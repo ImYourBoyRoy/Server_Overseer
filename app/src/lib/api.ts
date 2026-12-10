@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import type { AgentRequest, IperfReport, IperfRequest, NetAppReport, NetMatrixReport, NetRecord, ApprovalBook, ApprovalMode, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
+import type { AgentRequest, IperfReport, IperfRequest, NetAppReport, NetMatrixReport, NetRecord, ApprovalBook, ApprovalMode, ModeClass, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
 
 export function insideApp(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -106,7 +106,7 @@ export const settingsBackup = () => invoke<string>('settings_backup');
 
 export const approvalsGet = () => invoke<ApprovalBook>('approvals_get');
 export const approvalDecide = (id: string, approve: boolean) => invoke<AgentRequest>('approval_decide', { id, approve });
-export const approvalSetMode = (host: string, cls: 'apply' | 'restart', mode: ApprovalMode) => invoke<ApprovalBook>('approval_set_mode', { host, class: cls, mode });
+export const approvalSetMode = (host: string, cls: ModeClass, mode: ApprovalMode) => invoke<ApprovalBook>('approval_set_mode', { host, class: cls, mode });
 export const mcpWriteHosts = () => invoke<McpInfo>('mcp_write_hosts');
 
 /** Preview a draft schedule with this computer's time zone data (for a daemon that cannot preview). Reads nothing from any host. */

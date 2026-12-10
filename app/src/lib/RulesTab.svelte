@@ -4,6 +4,8 @@
   import type { HostDaemon } from './daemon.svelte.ts';
   import { DEFAULT_RULES, GUEST_HOOKS, TASK_KINDS, guestHookState, newAction, policyChanges, slugify, uniqueTaskId } from './derive.ts';
   import type { TaskKindId } from './derive.ts';
+  import ProtectRulesCard from './ProtectRulesCard.svelte';
+  import { hostCanManage } from './services.ts';
   import TaskRow from './TaskRow.svelte';
   import type { BusyRules, Host, HostStatus, Policy, PolicyTask } from './types.ts';
 
@@ -26,6 +28,8 @@
   } = $props();
 
   const managed = $derived(view.availability === 'ready' && view.policySupported);
+  /** The daemon keeps owner protection rules from `services/3` on; an older one refuses a policy that has them. */
+  const protectOk = $derived(hostCanManage(view.status?.features).version >= 3);
   const outdated = $derived(view.availability === 'ready' && !view.policySupported);
 
   const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -247,6 +251,14 @@
       </section>
 
       {#if managed && draft}
+        {#if protectOk}
+          <ProtectRulesCard bind:draft hostName={host.name} />
+        {:else}
+          <section class="card" aria-labelledby="protect-h">
+            <h3 class="rules-h3" id="protect-h">Services to protect</h3>
+            <p class="rules-p muted text-md">The daemon on {host.name} is older than this window and cannot keep protection rules. Update it to add your own.</p>
+          </section>
+        {/if}
         <section class="card" aria-labelledby="hooks-h">
           <h3 class="rules-h3" id="hooks-h">Hooks installed on the host {#if view.policy?.hooks.length}<span class="badge badge-count">{view.policy.hooks.length}</span>{/if}</h3>
           {#if view.policy?.hooks.length}

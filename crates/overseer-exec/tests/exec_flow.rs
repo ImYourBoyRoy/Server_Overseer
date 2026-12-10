@@ -19,6 +19,7 @@ const PS: &str = include_str!("fixtures/fake-ps.sh");
 const WHO: &str = include_str!("fixtures/fake-who.sh");
 const VIRSH: &str = include_str!("fixtures/fake-virsh.sh");
 const DOCKER: &str = include_str!("fixtures/fake-docker.sh");
+const SSHD: &str = include_str!("fixtures/fake-sshd.sh");
 const ACCOUNT_TOOL: &str = include_str!("fixtures/fake-account-tool.sh");
 const OVERSEERD_TEMPLATE: &str = include_str!("../../../deploy/overseerd.service.in");
 const EXEC_TEMPLATE: &str = include_str!("../../../deploy/overseer-exec.service.in");
@@ -76,6 +77,8 @@ async fn rig_full(conf: &str, grace: Duration, uids: Option<Vec<u32>>, settings_
         poll: Duration::from_millis(40),
         loadavg_path: dir.path().join("no-loadavg"),
         unit_dir: dir.path().join("units"),
+        sshd: script(dir.path(), "fake-sshd.sh", SSHD),
+        guard_rescue_secs: 90,
         allowed_uids: uids.unwrap_or_else(|| vec![nix::unistd::getuid().as_raw()]),
         socket_gid: None,
         account_record: dir.path().join("install.json"),
@@ -551,21 +554,28 @@ async fn service_control_runs_exactly_one_systemctl_verb_on_the_chosen_unit() {
 async fn protected_units_are_refused_before_anything_runs_or_is_recorded() {
     let r = rig("").await;
     let mut c = Client::connect(&r.socket).await;
-    for unit in [
-        "sshd.service",
-        "ssh.service",
-        "tailscaled.service",
-        "fan-controller.service",
-        "overseerd.service",
-        "systemd-logind.service",
-        "libvirt-guests.service",
-    ] {
-        for action in [ServiceAction::Stop, ServiceAction::Restart, ServiceAction::Disable] {
+    for unit in ["fan-controller.service", "overseerd.service", "systemd-logind.service", "libvirt-guests.service"] {
+        for action in [ServiceAction::Stop, ServiceAction::Restart, ServiceAction::Disable, ServiceAction::Start] {
             let (code, msg) = c.err(Operation::ServiceControl { unit: ControllableUnit::new(unit).unwrap(), action }).await;
             assert_eq!(code, ErrorCode::Refused, "{unit}");
             assert!(msg.contains("cannot be controlled from here"), "{msg}");
         }
     }
+    // The lifelines are guarded (owner decision 2026-12-10): everything that could cut the host off stays refused, with no
+    // systemctl call and no job. Only the guarded restart, start, reload and reset-failed are allowed (tested below).
+    for unit in ["sshd.service", "ssh.service", "ssh.socket", "tailscaled.service"] {
+        for action in
+            [ServiceAction::Stop, ServiceAction::Disable, ServiceAction::DisableNow, ServiceAction::Enable, ServiceAction::EnableNow]
+        {
+            let (code, msg) = c.err(Operation::ServiceControl { unit: ControllableUnit::new(unit).unwrap(), action }).await;
+            assert_eq!(code, ErrorCode::Refused, "{unit} {action:?}");
+            assert!(msg.contains("cannot be controlled from here"), "{msg}");
+        }
+    }
+    // an instance of a lifeline's template is not the lifeline: it stays fully blocked
+    let (code, _) =
+        c.err(Operation::ServiceControl { unit: ControllableUnit::new("ssh@x.service").unwrap(), action: ServiceAction::Restart }).await;
+    assert_eq!(code, ErrorCode::Refused);
     assert!(r.calls().is_empty(), "no systemctl call may happen for a protected unit: {}", r.calls());
     let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
     assert!(jobs.is_empty());
@@ -882,6 +892,7 @@ fn empty_policy() -> Policy {
         busy: BusyRules { watch: vec!["cargo".into()], cpu_percent: 200, vms: true, sessions: true, on_busy: OnBusy::Warn },
         before_reboot: vec![],
         after_reboot: vec![],
+        services: Default::default(),
     }
 }
 
@@ -2357,7 +2368,8 @@ async fn a_second_settings_change_is_refused_while_one_runs_and_accepted_when_it
 
 mod service_manager {
     use super::*;
-    use overseer_proto::services::{Params, ReasonCode, StateFilter, UnitKind, UnitRow, refusal_for};
+    use overseer_proto::approvals::Class;
+    use overseer_proto::services::{Confirm, Params, ReasonCode, StateFilter, UnitKind, UnitRow, refusal_for};
 
     async fn list(c: &mut Client, filter: UnitFilter) -> (Vec<UnitRow>, u32, bool, Vec<String>) {
         match c.ok(Operation::ListUnits { filter }).await {
@@ -2562,9 +2574,19 @@ mod service_manager {
         let stop = state(&info, ActionKey::Stop);
         assert!(!stop.allowed && stop.reason == Some(ReasonCode::ViaDependents) && stop.via.as_deref() == Some("ssh.service"), "{stop:?}");
         assert!(!state(&info, ActionKey::Restart).allowed);
+        // the lifeline itself is guarded: restart (with care), start, reload and reset-failed only
         let ssh = unit_info(&mut c, "ssh.service").await;
-        assert!(ssh.protection.as_ref().is_some_and(|n| n.level == ProtectionLevel::Blocked));
-        assert!(ssh.actions.iter().filter(|a| matches!(a.action, ActionKey::Stop | ActionKey::Restart)).all(|a| !a.allowed));
+        assert!(ssh.protection.as_ref().is_some_and(|n| n.level == ProtectionLevel::Guarded));
+        for a in &ssh.actions {
+            let may = matches!(a.action, ActionKey::Start | ActionKey::Restart | ActionKey::Reload | ActionKey::ResetFailed);
+            assert_eq!(a.allowed, may, "{a:?}");
+        }
+        let restart = state(&ssh, ActionKey::Restart);
+        assert_eq!(
+            (restart.reason, restart.class, restart.confirm),
+            (Some(ReasonCode::GuardedRestart), Class::Critical, Confirm::Explicit)
+        );
+        assert_eq!(state(&ssh, ActionKey::Start).class, Class::Restart);
         let alias = unit_info(&mut c, "sshd.service").await;
         assert!(alias.aliases.contains(&"ssh.service".to_string()));
     }
@@ -2576,8 +2598,8 @@ mod service_manager {
         // by name, with case and a template instance
         assert_eq!(refused(&mut c, "SSH.service", ServiceAction::Stop).await, sentence(ReasonCode::Lifeline, "SSH.service", None));
         assert!(refused(&mut c, "ssh@x.service", ServiceAction::Restart).await.contains("cannot be controlled from here"));
-        // by alias (the unit's Id is a protected one)
-        let m = refused(&mut c, "mydaemon.service", ServiceAction::Restart).await;
+        // by alias (the unit's Id is a protected one): the alias is the same unit, so it is guarded the same way
+        let m = refused(&mut c, "mydaemon.service", ServiceAction::Stop).await;
         assert_eq!(m, sentence(ReasonCode::ViaAlias, "mydaemon.service", Some("ssh.service")));
         // by trigger (one hop)
         let m = refused(&mut c, "ssh-alt.socket", ServiceAction::Stop).await;
@@ -2721,5 +2743,281 @@ mod service_manager {
         let rec = run(&mut c, "docker.service", ServiceAction::Stop).await;
         assert_eq!(rec.state, JobState::Ok, "{rec:?}");
         assert_eq!(calls.matches("docker start").count(), r.calls().matches("docker start").count());
+    }
+
+    // ---- S2: the guarded restart of the lifelines, the owner's rules and the approval classes ------------------------------
+
+    fn guard_files(r: &Rig) -> Vec<String> {
+        std::fs::read_dir(r.dir.path().join("state").join("guards"))
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    fn at(calls: &str, needle: &str) -> usize {
+        calls.find(needle).unwrap_or_else(|| panic!("{needle:?} is not in the calls:\n{calls}"))
+    }
+
+    #[tokio::test]
+    async fn a_guarded_restart_checks_arms_restarts_reads_back_and_then_cancels_the_timer() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        let calls = r.calls();
+        let id = rec.id.to_string();
+        let (check, arm, restart, cancel) = (
+            at(&calls, "sshd -t"),
+            at(&calls, &format!("--on-active=90 --unit=overseer-guard-{id} --collect")),
+            at(&calls, "systemctl restart -- ssh.service"),
+            at(&calls, &format!("systemctl stop -- overseer-guard-{id}.timer")),
+        );
+        assert!(check < arm && arm < restart && restart < cancel, "wrong order:\n{calls}");
+        // the rescue timer starts the canonical unit, once, with nothing but `start`
+        assert!(calls.contains("start -- ssh.service"), "{calls}");
+        let log = c.log(&rec.id, 0).await.lines.join("\n");
+        assert!(log.contains("ssh.service is now active (running)") && log.contains("the safety timer was cancelled"), "{log}");
+        assert!(guard_files(&r).is_empty(), "the record goes with the timer: {:?}", guard_files(&r));
+        // the same through its alias: the guard follows the canonical unit
+        r.conf("ALIAS=sshd.service:ssh.service\n");
+        let rec = run(&mut c, "sshd.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        assert!(r.calls().contains("systemctl restart -- ssh.service") && !r.calls().contains("restart -- sshd.service"), "{}", r.calls());
+    }
+
+    #[tokio::test]
+    async fn tailscaled_is_guarded_too_but_has_no_configuration_check() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "tailscaled.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        let calls = r.calls();
+        assert!(!calls.contains("sshd -t"), "{calls}");
+        assert!(at(&calls, "--unit=overseer-guard-") < at(&calls, "systemctl restart -- tailscaled.service"), "{calls}");
+        assert!(calls.contains("overseer-guard-") && calls.contains(".timer"), "{calls}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_preflight_stops_before_anything_is_armed_restarted_or_recorded() {
+        let r = rig("SSHD_T=bad\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let msg = refused(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert!(
+            msg.contains("configuration has errors") && msg.contains("Bad configuration option") && msg.contains("Nothing was changed"),
+            "{msg}"
+        );
+        let calls = r.calls();
+        assert!(calls.contains("sshd -t"), "{calls}");
+        assert!(!calls.contains("overseer-guard") && !calls.contains("systemctl restart"), "{calls}");
+        assert!(guard_files(&r).is_empty());
+        let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+        assert!(jobs.is_empty(), "{jobs:?}");
+        // a missing sshd is a failed check as well, not a skipped one
+        r.conf("");
+        std::fs::remove_file(r.dir.path().join("fake-sshd.sh")).unwrap();
+        let msg = refused(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert!(msg.contains("sshd -t could not run"), "{msg}");
+        assert!(!r.calls().contains("systemctl restart"));
+    }
+
+    #[tokio::test]
+    async fn a_timer_that_cannot_be_armed_means_no_restart_and_no_job() {
+        let r = rig("SYSTEMD_RUN_FAIL=1\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let msg = refused(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert_eq!(msg, refusal_for(ReasonCode::GuardFailed, &Params::new().with("unit", "ssh.service"), false));
+        assert!(!r.calls().contains("systemctl restart"), "{}", r.calls());
+        assert!(guard_files(&r).is_empty(), "an unarmed guard leaves no record");
+        let Reply::Jobs { jobs } = c.ok(Operation::ListJobs { limit: None }).await else { panic!() };
+        assert!(jobs.is_empty(), "{jobs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_fails_leaves_the_timer_armed_and_a_second_restart_waits_for_it() {
+        let r = rig("FAIL_VERB=restart:ssh.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+        let calls = r.calls();
+        assert!(calls.contains("--unit=overseer-guard-") && !calls.contains("systemctl stop -- overseer-guard-"), "{calls}");
+        assert_eq!(guard_files(&r), vec![format!("{}.json", rec.id)]);
+        let log = c.log(&rec.id, 0).await.lines.join("\n");
+        assert!(log.contains("the safety timer stays armed"), "{log}");
+        // while that timer could still fire, another guarded restart of the same unit is refused (Busy), not queued behind it
+        let (code, msg) = c.err(Operation::ServiceControl { unit: unit("ssh.service"), action: ServiceAction::Restart }).await;
+        assert_eq!(code, ErrorCode::Busy, "{msg}");
+        assert!(msg.contains("already under way"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_does_not_bring_the_unit_back_is_a_failed_job_with_the_timer_still_armed() {
+        let r = rig("BREAK_AFTER=ssh.service\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let rec = run(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+        assert!(rec.note.as_deref().unwrap_or("").contains("did not reach the wanted state"), "{rec:?}");
+        assert!(!r.calls().contains("systemctl stop -- overseer-guard-"), "{}", r.calls());
+        assert_eq!(guard_files(&r).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_guarded_restart_is_finished_at_the_next_start() {
+        let r = rig("").await;
+        let write = |id: &str, unit: &str, armed_at: u64| {
+            let dir = r.dir.path().join("state").join("guards");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(format!("{id}.json")),
+                format!(r#"{{"id":"{id}","unit":"{unit}","armed_at":{armed_at},"rescue_secs":90}}"#),
+            )
+            .unwrap();
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        // the unit is down: it is started once, the timer is cancelled, the record removed
+        put(&r, "fakestate/ssh.service/active", "inactive");
+        write("j1-001", "ssh.service", now);
+        // the unit is up: nothing is started
+        write("j1-002", "tailscaled.service", now);
+        // an old record whose timer is long gone: tidied, nothing started
+        write("j1-003", "cups.service", now - 100_000);
+        put(&r, "fakestate/cups.service/active", "inactive");
+        // not ours: a name that is not a job id, a unit that is not controllable, a file that is not a record
+        write("evil", "ssh.service", now);
+        write("j1-004", "../../etc/passwd", now);
+        put(&r, "state/guards/j1-005.json", "not json");
+        r.exec.resume_service_guards().await;
+        let calls = r.calls();
+        assert!(calls.contains("systemctl start -- ssh.service"), "{calls}");
+        assert!(
+            !calls.contains("start -- tailscaled.service") && !calls.contains("start -- cups.service") && !calls.contains("passwd"),
+            "{calls}"
+        );
+        for id in ["j1-001", "j1-002", "j1-003"] {
+            assert!(calls.contains(&format!("systemctl stop -- overseer-guard-{id}.timer")), "{id}: {calls}");
+        }
+        assert!(!calls.contains("overseer-guard-evil"), "{calls}");
+        let left = guard_files(&r);
+        assert!(!left.iter().any(|f| f.starts_with("j1-00") && f != "j1-005.json" && f != "j1-004.json"), "{left:?}");
+        // running it again is harmless
+        let before = r.calls();
+        r.exec.resume_service_guards().await;
+        assert_eq!(r.calls().matches("systemctl start").count(), before.matches("systemctl start").count());
+    }
+
+    #[tokio::test]
+    async fn the_other_guarded_actions_run_without_a_timer_and_the_rest_stay_refused() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        for a in [ServiceAction::Start, ServiceAction::Reload, ServiceAction::ResetFailed] {
+            assert_eq!(run(&mut c, "ssh.service", a).await.state, JobState::Ok, "{a:?}");
+        }
+        assert!(!r.calls().contains("overseer-guard") && !r.calls().contains("sshd -t"), "{}", r.calls());
+        for a in [ServiceAction::Stop, ServiceAction::Disable, ServiceAction::DisableNow, ServiceAction::Enable, ServiceAction::EnableNow] {
+            refused(&mut c, "ssh.service", a).await;
+        }
+        // an override on a lifeline is refused too
+        let (code, msg) = c
+            .err(Operation::SetOverride {
+                unit: unit("ssh.service"),
+                settings: vec![UnitSetting::new(SettingSection::Service, "RestartSec", "5").unwrap()],
+            })
+            .await;
+        assert_eq!(code, ErrorCode::Refused, "{msg}");
+        assert!(!r.calls().contains("systemctl stop") && !r.calls().contains("systemctl disable"), "{}", r.calls());
+    }
+
+    #[tokio::test]
+    async fn a_guarded_restart_still_takes_the_run_lock_and_checks_the_collateral() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        let held = overseer_engine::lock::acquire(&r.dir.path().join("run.lock")).expect("the test takes the run lock");
+        let (code, _) = c.err(Operation::ServiceControl { unit: unit("ssh.service"), action: ServiceAction::Restart }).await;
+        assert_eq!(code, ErrorCode::Busy);
+        assert!(!r.calls().contains("overseer-guard"), "refused before the timer is armed: {}", r.calls());
+        drop(held);
+        // another lifeline that goes down with it is started again, and the job says so
+        r.conf("STOPS=ssh.service:tailscaled.service\n");
+        let rec = run(&mut c, "ssh.service", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Failed, "{rec:?}");
+        assert!(r.calls().contains("systemctl start -- tailscaled.service"), "{}", r.calls());
+    }
+
+    #[tokio::test]
+    async fn the_owner_s_rules_protect_more_and_only_more() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        let mut policy = empty_policy();
+        policy.services.protect = vec![
+            ProtectRule { pattern: "cups.service".into(), level: ProtectionLevel::Blocked, why: "the print server is not mine".into() },
+            ProtectRule { pattern: "apt-daily.timer".into(), level: ProtectionLevel::Guarded, why: String::new() },
+            ProtectRule { pattern: "office-*".into(), level: ProtectionLevel::Warn, why: "shared with the office".into() },
+        ];
+        save_policy(&mut c, policy).await;
+        // blocked: refused for everything, with the owner's words, before a job exists
+        let m = refused(&mut c, "cups.service", ServiceAction::Restart).await;
+        assert_eq!(m, sentence(ReasonCode::Owner, "cups.service", Some("the print server is not mine")));
+        assert!(m.contains("This host's rule: the print server is not mine"), "{m}");
+        refused(&mut c, "cups.service", ServiceAction::Start).await;
+        let info = unit_info(&mut c, "cups.service").await;
+        assert!(info.actions.iter().all(|a| !a.allowed) && !info.editable, "{info:?}");
+        // guarded: restart with care, everything else refused; a timer is armed and the unit is not sshd, so no `sshd -t`
+        refused(&mut c, "apt-daily.timer", ServiceAction::Stop).await;
+        let rec = run(&mut c, "apt-daily.timer", ServiceAction::Restart).await;
+        assert_eq!(rec.state, JobState::Ok, "{rec:?}");
+        assert!(r.calls().contains("--unit=overseer-guard-") && !r.calls().contains("sshd -t"), "{}", r.calls());
+        // warn: allowed, in the critical class (the owner called it careful)
+        let info = unit_info(&mut c, "office-share.service").await;
+        let restart = info.actions.iter().find(|a| a.action == ActionKey::Restart).unwrap();
+        assert!(restart.allowed && restart.reason == Some(ReasonCode::Owner), "{restart:?}");
+        assert_eq!((restart.class, restart.confirm), (Class::Critical, Confirm::Explicit));
+        assert_eq!(info.actions.iter().find(|a| a.action == ActionKey::Start).unwrap().class, Class::Restart);
+        // a rule cannot lower a built-in: asking to warn about ssh leaves it guarded
+        let mut policy = empty_policy();
+        policy.services.protect = vec![ProtectRule { pattern: "ssh*".into(), level: ProtectionLevel::Warn, why: String::new() }];
+        save_policy(&mut c, policy).await;
+        refused(&mut c, "ssh.service", ServiceAction::Stop).await;
+    }
+
+    #[tokio::test]
+    async fn a_policy_with_bad_owner_rules_is_refused_when_saved_and_a_damaged_file_fails_closed() {
+        let r = rig("").await;
+        let mut c = Client::connect(&r.socket).await;
+        let bad = |pattern: &str, why: &str| {
+            let mut p = empty_policy();
+            p.services.protect = vec![ProtectRule { pattern: pattern.into(), level: ProtectionLevel::Blocked, why: why.into() }];
+            p
+        };
+        for (pattern, why) in
+            [("*", ""), ("a b.service", ""), ("../x.service", ""), ("x.mount", ""), ("cups", ""), ("cups.service", "line\nbreak")]
+        {
+            let (revision, _) = read_policy(&mut c).await;
+            let (code, _) = c.err(Operation::SetPolicy { expect_revision: revision, policy: bad(pattern, why) }).await;
+            assert_eq!(code, ErrorCode::Invalid, "{pattern:?} {why:?}");
+        }
+        // a saved policy that was damaged afterwards: a restart stops with the reason instead of guessing there are no rules
+        put(&r, "state/policy.json", "{ not json");
+        let (code, msg) = c.err(Operation::ServiceControl { unit: unit("cups.service"), action: ServiceAction::Restart }).await;
+        assert_eq!(code, ErrorCode::Unavailable, "{msg}");
+        assert!(msg.contains("saved policy"), "{msg}");
+        // reading still works, and says nothing is protected beyond the built-ins
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Start).await.state, JobState::Ok);
+    }
+
+    #[tokio::test]
+    async fn the_class_of_each_action_is_in_the_unit_read_back() {
+        let r = rig("POLICY='require-service smbd.service'\n").await;
+        let mut c = Client::connect(&r.socket).await;
+        let class_of = |i: &UnitInfo, k: ActionKey| i.actions.iter().find(|a| a.action == k).map(|a| (a.class, a.confirm)).unwrap();
+        let cups = unit_info(&mut c, "cups.service").await;
+        assert_eq!(class_of(&cups, ActionKey::Restart), (Class::Restart, Confirm::None));
+        assert_eq!(class_of(&cups, ActionKey::Stop), (Class::Service, Confirm::None));
+        assert_eq!(class_of(&cups, ActionKey::DisableNow), (Class::Service, Confirm::None));
+        let docker = unit_info(&mut c, "docker.service").await;
+        assert_eq!(class_of(&docker, ActionKey::Restart), (Class::Critical, Confirm::Explicit));
+        assert_eq!(class_of(&docker, ActionKey::Start), (Class::Restart, Confirm::None));
+        // a unit the update rules require: every action on it is critical, and the unit says why
+        let smbd = unit_info(&mut c, "smbd.service").await;
+        assert_eq!(class_of(&smbd, ActionKey::Start), (Class::Critical, Confirm::Explicit));
+        assert_eq!(class_of(&smbd, ActionKey::Stop), (Class::Critical, Confirm::Explicit));
+        assert_eq!(smbd.policy_notes.len(), 1);
     }
 }

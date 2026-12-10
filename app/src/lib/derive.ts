@@ -1036,6 +1036,14 @@ export function policyChanges(saved: Policy, edited: Policy): string[] {
     const order = b.filter((t) => was.has(t.id)).map((t) => t.id);
     if (shared.join() !== order.join()) out.push(`Reordered the tasks ${where}.`);
   }
+  const r0 = new Map((saved.services?.protect ?? []).map((r) => [r.pattern, r]));
+  const r1 = new Map((edited.services?.protect ?? []).map((r) => [r.pattern, r]));
+  for (const [pattern, r] of r1) {
+    const o = r0.get(pattern);
+    if (!o) out.push(`Protection: ${pattern} is now ${r.level}.`);
+    else if (o.level !== r.level || o.why !== r.why) out.push(`Protection: the rule for ${pattern} changed (${r.level}).`);
+  }
+  for (const pattern of r0.keys()) if (!r1.has(pattern)) out.push(`Protection: the rule for ${pattern} is removed.`);
   return out;
 }
 

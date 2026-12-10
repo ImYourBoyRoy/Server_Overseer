@@ -77,6 +77,8 @@ async fn rig(opts: Opts) -> Rig {
         poll: Duration::from_millis(40),
         loadavg_path: dir.path().join("no-loadavg"),
         unit_dir: dir.path().join("units"),
+        sshd: dir.path().join("no-sshd"),
+        guard_rescue_secs: 90,
         allowed_uids: if opts.exec_allows_me { vec![me()] } else { vec![me() + 1] },
         socket_gid: None,
         account_record: dir.path().join("install.json"),

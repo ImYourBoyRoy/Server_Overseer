@@ -115,6 +115,8 @@ fn approval_set_mode(host: String, class: String, mode: String) -> Result<Book, 
     let class = match class.as_str() {
         "apply" => Class::Apply,
         "restart" => Class::Restart,
+        "service" => Class::Service,
+        // Critical and access have no mode: they always wait for a person.
         _ => return Err("unknown class".into()),
     };
     let mode = match mode.as_str() {
@@ -571,7 +573,8 @@ mod protection_tests {
     #[test]
     fn the_probe_list_reads_the_shared_table() {
         let got = service_protection(vec!["ssh.service".into(), "docker.service".into(), "cups.service".into(), "ufw.service".into()]);
-        assert_eq!(got.get("ssh.service").map(|p| p.level), Some(ProtectionLevel::Blocked));
+        // ssh is guarded (a restart is allowed with a safety timer), never plainly blocked; the probe list offers it nothing either way.
+        assert_eq!(got.get("ssh.service").map(|p| p.level), Some(ProtectionLevel::Guarded));
         assert_eq!(got.get("ufw.service").map(|p| p.level), Some(ProtectionLevel::Blocked));
         assert_eq!(got.get("docker.service").map(|p| p.level), Some(ProtectionLevel::Warn));
         assert!(!got.contains_key("cups.service"), "an ordinary unit has no note");

@@ -56,6 +56,8 @@ async fn main() -> Result<()> {
     exec.resume_after_reboot();
     // If an account switch restarted us, check that the daemon came back under the new account, or undo the switch.
     exec.resume_account_switch();
+    // If a guarded restart (ssh, tailscaled) was interrupted while its rescue timer was armed, finish or undo it now.
+    exec.resume_service_guards().await;
 
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;

@@ -114,3 +114,9 @@ select.agents-auto {
 .agents-state {
   margin-right: 0.4rem;
 }
+.agents-classes {
+  padding-left: 1.1rem;
+}
+.agents-tighten {
+  margin: 0.5rem 0;
+}

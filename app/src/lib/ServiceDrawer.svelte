@@ -4,7 +4,7 @@
   import type { HostDaemon } from './daemon.svelte.ts';
   import { splitPackageLine, unitFacts, unitLines, unitOrigin } from './derive.ts';
   import { explain } from './explain.ts';
-  import { JOURNAL_FIRST, JOURNAL_MORE, JOURNAL_NOTE, actionRefusal, formatBytes, hostCanManage, hostSupports, isAction, journalIsProblem, journalLineText, label, noteSentence, offerable, oldDaemonSentence, reasonWords, rowFromProbe, serviceJournal, sinceWords } from './services.ts';
+  import { JOURNAL_FIRST, JOURNAL_MORE, JOURNAL_NOTE, actionRefusal, buildOverrideRemoveOp, buildOverrideSetOp, confirmation, formatBytes, hostCanManage, hostSupports, isAction, journalIsProblem, journalLineText, label, noteSentence, offerable, oldDaemonSentence, reasonSentence, reasonWords, rowFromProbe, serviceJournal, settingsWords, sinceWords } from './services.ts';
   import type { Host, JournalLine, Protection, ServiceAction, SettingSpec, UnitInfo, UnitSetting } from './types.ts';
 
   let {
@@ -71,6 +71,8 @@
     why: string;
     /** The sentence is a protection refusal: it is said once, not once per action, and there is no button. */
     refused: boolean;
+    /** What the confirmation says beyond the effect: the host's care for an action it allows (a guarded restart, a required unit). */
+    care: string;
   }
   const actionLines = $derived.by((): ActionLine[] => {
     if (!info || !managed) return [];
@@ -80,13 +82,13 @@
         if (!isAction(a.action) || !offerable(a.action)) continue;
         // An action that does not apply and has no sentence to say why (Start on a running unit) is left out, not shown greyed.
         if (!a.allowed && !a.reason) continue;
-        if (!hostSupports(features, a.action)) out.push({ action: a.action, allowed: false, why: oldDaemonSentence(a.action), refused: false });
-        else out.push({ action: a.action, allowed: a.allowed, why: a.allowed ? '' : actionRefusal(name, a), refused: !a.allowed && !!a.reason && reasonWords(a.reason).protection });
+        if (!hostSupports(features, a.action)) out.push({ action: a.action, allowed: false, why: oldDaemonSentence(a.action), refused: false, care: '' });
+        else out.push({ action: a.action, allowed: a.allowed, why: a.allowed ? '' : actionRefusal(name, a), refused: !a.allowed && !!a.reason && reasonWords(a.reason).protection, care: a.allowed && a.reason ? reasonSentence(a.reason, { unit: name, ...(a.via ? { via: a.via } : {}) }) : '' });
       }
       return out;
     }
     const allowed = rowFromProbe({ unit: name, active: info.active, sub: info.sub, enabled: info.enabled || null, description: '' }, { control: true, protection: legacy }).allowed;
-    return allowed.map((action) => ({ action, allowed: true, why: '', refused: false }));
+    return allowed.map((action) => ({ action, allowed: true, why: '', refused: false, care: '' }));
   });
   /** Each protection refusal once, minus the one the banner above already says. */
   const refusals = $derived([...new Set(actionLines.filter((a) => a.refused).map((a) => a.why))].filter((w) => !noteText || !w.endsWith(noteText)));
@@ -206,7 +208,8 @@
   }
 
   function ask(action: ServiceAction) {
-    onaction(name, action, noteLevel === 'warn' ? noteText : '');
+    const care = actionLines.find((a) => a.action === action)?.care ?? '';
+    onaction(name, action, care || (noteLevel === 'warn' ? noteText : ''));
   }
 
   // ---- the override editor (unchanged by the service manager's first phases) ----
@@ -235,7 +238,7 @@
     saving = true;
     error = '';
     notice = '';
-    const r = draft.length === 0 ? await view.unitCall({ op: 'remove_override', unit: name }) : await view.unitCall({ op: 'set_override', unit: name, settings: draft.map((d) => ({ ...d, value: d.value.trim() })) });
+    const r = await view.unitCall(draft.length === 0 ? buildOverrideRemoveOp(name) : buildOverrideSetOp(name, draft));
     saving = false;
     confirming = null;
     if (r.info) {
@@ -249,7 +252,7 @@
   async function removeOverride() {
     saving = true;
     error = '';
-    const r = await view.unitCall({ op: 'remove_override', unit: name });
+    const r = await view.unitCall(buildOverrideRemoveOp(name));
     saving = false;
     confirming = null;
     if (r.info) {
@@ -313,7 +316,7 @@
           {/if}
           <p class="unit-p unit-origin"><b>Where it comes from.</b> {origin}</p>
           {#if noteText}
-            <p class="unit-p banner {noteLevel === 'warn' ? 'tone-warn' : 'tone-blocked'}"><b>{noteLevel === 'warn' ? 'Be careful.' : 'Protected.'}</b> {noteText}</p>
+            <p class="unit-p banner {noteLevel === 'blocked' ? 'tone-blocked' : 'tone-warn'}"><b>{noteLevel === 'warn' ? 'Be careful.' : noteLevel === 'guarded' ? 'Guarded.' : 'Protected.'}</b> {noteText}</p>
           {/if}
           {#each info?.policy_notes ?? [] as pn (pn.reason + (pn.via ?? ''))}
             <p class="unit-p banner tone-info">{noteSentence(name, pn)}</p>
@@ -429,13 +432,12 @@
 
             {#if confirming === 'save'}
               <div class="unit-confirm" role="group" aria-label="Confirm">
-                <p class="unit-p">{draft.length === 0 ? 'This removes the override.' : `This writes ${info.override_path} with ${draft.length} setting${draft.length === 1 ? '' : 's'} and reloads systemd.`} It does <b>not</b> restart {name}; the change applies the next time it starts.</p>
-                <ul class="unit-ul unit-mono">{#each draft as d, i (i)}<li>{d.section}: {d.key}={d.value || '(cleared)'}</li>{/each}</ul>
+                <p class="unit-p">{draft.length === 0 ? confirmation('override_remove', { unit: name }) : confirmation('override_set', { unit: name, settings: settingsWords(draft.map((d) => ({ ...d, value: d.value.trim() }))) })}</p>
                 <p class="unit-p unit-actions"><button class="btn" onclick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button><button class="btn btn-secondary" onclick={() => (confirming = null)} disabled={saving}>Back</button></p>
               </div>
             {:else if confirming === 'remove'}
               <div class="unit-confirm" role="group" aria-label="Confirm">
-                <p class="unit-p">Delete <code>{info.override_path}</code> and reload systemd. The packaged settings apply again the next time {name} starts.</p>
+                <p class="unit-p">{confirmation('override_remove', { unit: name })}</p>
                 <p class="unit-p unit-actions"><button class="btn btn-danger" onclick={removeOverride} disabled={saving}>{saving ? 'Removing…' : 'Remove override'}</button><button class="btn btn-secondary" onclick={() => (confirming = null)} disabled={saving}>Back</button></p>
               </div>
             {:else}

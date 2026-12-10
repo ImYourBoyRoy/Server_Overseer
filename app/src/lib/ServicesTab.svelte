@@ -8,7 +8,7 @@
   import Panel from './Panel.svelte';
   import ServiceDrawer from './ServiceDrawer.svelte';
   import {
-    GROUP_LABELS, KINDS, KIND_LABELS, OLD_DAEMON_NOTE, badgesOf, buildOp, doneWord, effect as effectWords, firstState, flagCounts, groupUnits, hostCanManage, isProtected, label, matchesUnit,
+    GROUP_LABELS, KINDS, KIND_LABELS, OLD_DAEMON_NOTE, badgesOf, buildOp, carefulSentence, doneWord, effect as effectWords, firstState, flagCounts, groupUnits, hostCanManage, isProtected, label, matchesUnit,
     noteSentence, offeredActions, pausedSentence, rowFromProbe, serviceList, sortUnits, stateCounts, whyNoActions,
     type GroupBy,
   } from './services.ts';
@@ -180,10 +180,11 @@
   let inspecting = $state<string | null>(null);
   let pending = $state<{ unit: string; action: ServiceAction; warn: string } | null>(null);
 
-  function ask(unit: string, action: ServiceAction, warn = '') {
+  function ask(unit: string, action: ServiceAction, care = '') {
     const row = all.find((r) => r.name === unit);
-    const note = row?.protection?.level === 'warn' ? noteSentence(unit, row.protection) : legacyOf(unit)?.level === 'warn' ? (legacyOf(unit)?.text ?? '') : '';
-    pending = { unit, action, warn: warn || note };
+    const legacy = legacyOf(unit);
+    const note = carefulSentence(unit, action, row?.protection) || (legacy?.level === 'warn' ? legacy.text : '');
+    pending = { unit, action, warn: care || note };
   }
 
   // What happened to the last change: one polite sentence, or an alert when it failed.
@@ -363,7 +364,6 @@
   title={pending ? `${label(pending.action)}: ${pending.unit}?` : ''}
   confirmLabel={pending ? label(pending.action) : ''}
   danger={pending?.action === 'stop' || pending?.action === 'disable' || pending?.action === 'disable_now'}
-  typeToConfirm={pending?.warn && pending ? pending.unit : ''}
   onconfirm={confirm}
   oncancel={() => (pending = null)}
 >

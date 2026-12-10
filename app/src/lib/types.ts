@@ -271,6 +271,19 @@ export interface Policy {
   busy: BusyRules;
   before_reboot: PolicyTask[];
   after_reboot: PolicyTask[];
+  /** The owner's protection rules. The daemon leaves the key out while there are none. */
+  services?: ServiceRules;
+}
+
+/** One owner rule: a unit name pattern, how careful to be with it, and the sentence shown to anyone it stops. */
+export interface ProtectRule {
+  pattern: string;
+  level: ProtectionLevel;
+  why: string;
+}
+
+export interface ServiceRules {
+  protect: ProtectRule[];
 }
 
 export interface BusyItemDto {
@@ -351,7 +364,7 @@ export type ReasonCode =
   | 'network' | 'out_of_scope' | 'fan_controller' | 'vm_guests' | 'lifeline' | 'lifeline_tailscale'
   | 'warn_docker' | 'warn_containerd' | 'warn_libvirtd' | 'warn_smbd' | 'warn_nmbd' | 'warn_ollama' | 'warn_nvidia'
   | 'required_service' | 'reserved_port' | 'via_alias' | 'via_trigger' | 'via_dependents' | 'via_dependents_limit' | 'owner'
-  | 'confirm_needed' | 'confirm_wrong' | 'preflight_failed' | 'guard_failed' | 'no_such_unit' | 'masked' | 'template' | 'transient'
+  | 'guarded_restart' | 'preflight_failed' | 'guard_failed' | 'no_such_unit' | 'masked' | 'template' | 'transient'
   | 'static' | 'cannot_reload' | 'job_running' | 'queue_held' | 'run_locked' | 'busy_rule' | 'foreign_dropin' | 'collateral'
   | 'old_daemon' | 'unknown';
 
@@ -370,8 +383,9 @@ export type ActionKey = ServiceAction | 'override_set' | 'override_remove';
 export interface ActionState {
   action: ActionKey;
   allowed: boolean;
-  class: string;
-  confirm: 'none' | 'phrase';
+  class: ApprovalClass;
+  /** `explicit`: the action needs a plain yes (a dialog in the app, `--yes` on the command line); never a typed phrase. */
+  confirm: 'none' | 'explicit';
   reason?: ReasonCode | null;
   via?: string | null;
 }
@@ -581,8 +595,8 @@ export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload' | 'reset_fai
 /** Compile-time exhaustive: adding a wire action without listing it here fails the type check. */
 export const ACTIONS: Record<ServiceAction, true> = { start: true, stop: true, restart: true, reload: true, reset_failed: true, enable: true, enable_now: true, disable: true, disable_now: true };
 
-/** The operations that read or change a unit. The parity test compares this list with the generated table. */
-export const SERVICE_OPS = ['service_control', 'list_units', 'read_journal', 'read_unit', 'set_override', 'remove_override'] as const satisfies readonly Operation['op'][];
+/** The operations that read or change a unit or the owner's protection rules. The parity test compares this list with the generated table. */
+export const SERVICE_OPS = ['service_control', 'list_units', 'read_journal', 'read_unit', 'set_override', 'remove_override', 'get_policy', 'set_policy'] as const satisfies readonly Operation['op'][];
 
 /** Why a unit cannot be controlled from here (blocked or guarded), or what to warn about first (warn). The daemonless probe list reads this shape. */
 export interface Protection {
@@ -755,12 +769,16 @@ export interface BulkPrefs {
 // ---- AI agents: requests filed through the MCP server, and who may run what ------------------------------
 
 export type ApprovalMode = 'ask' | 'auto';
+/** The approval classes. `critical` and `access` have no auto mode. */
+export type ApprovalClass = 'apply' | 'restart' | 'service' | 'critical' | 'access';
+/** The classes whose mode a person can set per host. */
+export type ModeClass = 'apply' | 'restart' | 'service';
 export type RequestState = 'pending' | 'approved' | 'executed' | 'denied' | 'expired' | 'failed';
 
 export interface AgentRequest {
   id: string;
   host: string;
-  class: 'apply' | 'restart';
+  class: ApprovalClass;
   op: unknown;
   /** The typed operation in one validated line. */
   summary: string;
@@ -776,7 +794,7 @@ export interface AgentRequest {
 }
 
 export interface ApprovalBook {
-  modes: Record<string, { apply: ApprovalMode; restart: ApprovalMode }>;
+  modes: Record<string, { apply: ApprovalMode; restart: ApprovalMode; service?: ApprovalMode }>;
   requests: AgentRequest[];
 }
 

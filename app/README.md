@@ -44,8 +44,8 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
   tests so far; the real window was not driven.
 - **AI agents:** requests an AI agent files through `overseer mcp` wait here (with what the agent said it is for,
   shown as untrusted text) until you approve or deny them; approving runs exactly the typed operation the agent
-  filed. Per server you choose, separately for updates and for restarts/reboots/shutdowns/services, whether requests
-  wait (the default) or run at once. A desktop notification announces a new request. "Connect an agent" writes the
+  filed. Per server you choose, separately for updates, for restarts (restarts, reboots, shutdowns, ordinary service start/restart/reload) and for service changes (stop, enable, disable), whether requests
+  wait (the default) or run at once. **Critical changes (restarting a careful or guarded service, a unit the update rules require, any override of a unit's settings) always wait: they have no run-at-once setting, so a server that was set to run restarts at once now still asks for these.** A desktop notification announces a new request. "Connect an agent" writes the
   hosts file and shows the command to add the server to an MCP client. The gateway has no tool that approves, edits a
   policy or a mode, or runs a command, which stops an agent that only has those tools; an agent that can run commands
   as you can do anything you can.
@@ -97,15 +97,15 @@ for a password, and the UI can only probe ids that exist in the inventory.
   `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. The sudo password is typed
   once, sent only to `sudo` on the server on stdin, never stored or logged (tested with a recording stand-in
   for ssh that checks where the password goes). Uninstall and "Remove from Overseer" are there too.
-- **Services (needs the daemon, S0/S1 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
+- **Services (needs the daemon, S0 to S3 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
   Services tab lists every service, timer, socket and path (search, state chips with counts, Needs restart / Has override /
   Protected, kind, boot setting, grouping), with one-click Clear failure on a failed unit and an action menu that shows why an
   action is unavailable. A row opens a drawer: About, the unit file (read-only), the journal (50 lines, up to 200, "Only
   problems"; shown as plain text, labelled as data) and Settings (the allow-listed override editor). Actions are start, stop,
-  restart, reload, reset-failed, enable, disable; the words, the protection reasons and the filter rules come from
+  restart, reload, reset-failed, enable, enable and start, disable, disable and stop (one click in a plain confirm dialog, never a typed phrase; a guarded restart of ssh or tailscaled says how it recovers: its settings are checked first and the host starts it again by itself if it does not come back within 90 seconds). Settings saves an override after a dialog sentence that is the same text the CLI prints. The **Rules** tab has a "Services to protect" card for your own rules (pattern, how careful, why), saved with the policy; an older daemon (before `services/3`) cannot keep them; the words, the protection reasons and the filter rules come from
   `src/lib/generated/service-table.json` (written by `scripts/gen-service-table.sh` from the daemon crates; `cargo test -p overseer-proto` fails if it
   is stale), so there is no protection table in the app. Protected units (SSH, networking, the fan controller, Overseer itself)
-  are refused by the daemon, and units like Docker ask for the name typed. A daemon older than `services/1` gets today's list and
+  are refused by the daemon, and units like Docker show the host's caution in the dialog. A daemon older than `services/1` gets today's list and
   a one-line note.
 
 ## Run it

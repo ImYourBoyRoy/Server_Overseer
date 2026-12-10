@@ -2,7 +2,8 @@
   import { mcpWriteHosts } from './api.ts';
   import { agents } from './agents.svelte.ts';
   import { ago } from './derive.ts';
-  import type { Host, McpInfo } from './types.ts';
+  import { LOCKED_CLASSES, MODE_CLASSES } from './services.ts';
+  import type { Host, McpInfo, ModeClass } from './types.ts';
 
   let { hosts, now, onselect }: { hosts: Host[]; now: number; onselect: (id: string) => void } = $props();
 
@@ -41,7 +42,8 @@
   }
 
   const pending = $derived(agents.pending);
-  const autoCount = $derived(remote.reduce((n, h) => n + (agents.modeOf(h.id, 'apply') === 'auto' ? 1 : 0) + (agents.modeOf(h.id, 'restart') === 'auto' ? 1 : 0), 0));
+  const modeIds = MODE_CLASSES.map((c) => c.id as ModeClass);
+  const autoCount = $derived(remote.reduce((n, h) => n + modeIds.filter((c) => agents.modeOf(h.id, c) === 'auto').length, 0));
   // Closed while nothing is going on, so it costs one line; it opens by itself when an agent asks for something.
   let open = $state(false);
   $effect(() => {
@@ -78,18 +80,26 @@
   <details class="agents-details">
     <summary>Which requests wait for you ({remote.length} server{remote.length === 1 ? '' : 's'})</summary>
     <p class="agents-p muted small">
-      <b>Ask</b> (the default): the request waits here until you approve it. <b>Auto</b>: it runs at once, still recorded. Updates and restarts are set separately, and Auto on one never makes the other automatic. An agent cannot change this.
+      <b>Ask</b> (the default): the request waits here until you approve it. <b>Auto</b>: it runs at once, still recorded. Each kind is set separately, and Auto on one never makes another automatic. An agent cannot change this.
+    </p>
+    <ul class="agents-p muted small agents-classes">
+      {#each MODE_CLASSES as c (c.id)}<li><b>{c.label}.</b> {c.covers}</li>{/each}
+      {#each LOCKED_CLASSES as c (c.id)}<li><b>{c.label}: always ask.</b> {c.covers} There is no run-at-once setting for this kind.</li>{/each}
+    </ul>
+    <p class="agents-p banner tone-warn small agents-tighten">
+      A server that was set to run restarts at once now still asks you first for a critical change: restarting a careful or guarded service, anything on a service your update rules require, and every override of a unit's settings. Everything else keeps its setting.
     </p>
     <table class="agents-table">
-      <thead><tr><th class="agents-th">Server</th><th class="agents-th">Install updates</th><th class="agents-th">Restart, reboot, shut down, services</th></tr></thead>
+      <thead><tr><th class="agents-th">Server</th>{#each MODE_CLASSES as c (c.id)}<th class="agents-th">{c.label}</th>{/each}</tr></thead>
       <tbody>
         {#each remote as h (h.id)}
           <tr>
             <td class="agents-td">{h.name}</td>
-            {#each ['apply', 'restart'] as const as cls (cls)}
+            {#each MODE_CLASSES as c (c.id)}
+              {@const cls = c.id as ModeClass}
               <td class="agents-td">
                 <select class="agents-select"
-                  aria-label="{cls === 'apply' ? 'Updates' : 'Restarts'} on {h.name}"
+                  aria-label="{c.label} on {h.name}"
                   class:agents-auto={agents.modeOf(h.id, cls) === 'auto'}
                   value={agents.modeOf(h.id, cls)}
                   onchange={(e) => agents.setMode(h.id, cls, e.currentTarget.value === 'auto' ? 'auto' : 'ask')}

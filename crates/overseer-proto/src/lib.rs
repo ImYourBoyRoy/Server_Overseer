@@ -13,7 +13,7 @@ pub mod services;
 pub mod settings;
 pub mod thermal;
 pub use account::{AccountOrigin, AccountSpec};
-pub use policy::{BusyItem, BusyRules, Census, OnBusy, OnFailure, Policy, Task, TaskKind, busy_items};
+pub use policy::{BusyItem, BusyRules, Census, OnBusy, OnFailure, Policy, ProtectRule, ServiceRules, Task, TaskKind, busy_items};
 pub use services::{
     ActionKey, ActionState, FEATURES, Protection, ProtectionLevel, ProtectionNote, ReasonCode, UnitFilter, UnitKind, UnitRow, protection,
 };
@@ -568,6 +568,31 @@ impl<'de> Deserialize<'de> for UnitSetting {
         }
         let r = Raw::deserialize(d)?;
         Self::new(r.section, r.key, r.value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl UnitSetting {
+    /// Parse `Section.Key=Value` (the section's case does not matter; the key's and value's do), as the command line gives it.
+    pub fn parse(text: &str) -> Result<Self, ProtoError> {
+        let Some((left, value)) = text.split_once('=') else {
+            return err(format!("{text:?} is not SECTION.KEY=VALUE, for example Service.Restart=on-failure"));
+        };
+        let Some((section, key)) = left.trim().split_once('.') else {
+            return err(format!("{left:?} is not SECTION.KEY; the sections are Unit, Service and Timer"));
+        };
+        let section = match section.trim().to_ascii_lowercase().as_str() {
+            "unit" => SettingSection::Unit,
+            "service" => SettingSection::Service,
+            "timer" => SettingSection::Timer,
+            other => return err(format!("{other:?} is not a section; use Unit, Service or Timer")),
+        };
+        Self::new(section, key.trim(), value.trim())
+    }
+
+    /// Whether this setting lets a start or stop wait forever. Allowed for a person; an agent's request that carries one is
+    /// refused (a hung start or stop that never times out can hold up every shutdown).
+    pub fn waits_forever(&self) -> bool {
+        matches!(self.key.as_str(), "TimeoutStartSec" | "TimeoutStopSec") && self.value.split_whitespace().any(|t| t == "infinity")
     }
 }
 
@@ -1489,6 +1514,21 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_is_parsed_from_the_command_line_form_and_infinity_timeouts_are_marked() {
+        let ok = |t: &str| UnitSetting::parse(t).unwrap();
+        assert_eq!(ok("service.Restart=on-failure"), set(SettingSection::Service, "Restart", "on-failure"));
+        assert_eq!(ok(" Timer.OnCalendar = daily "), set(SettingSection::Timer, "OnCalendar", "daily"));
+        assert_eq!(ok("Unit.Description="), set(SettingSection::Unit, "Description", ""));
+        for bad in ["Restart=always", "Service.Restart", "Mount.Where=/x", "Service.ExecStart=/bin/true", "Service.Nice=x", "=x", ""] {
+            assert!(UnitSetting::parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(ok("Service.TimeoutStopSec=infinity").waits_forever());
+        assert!(ok("Service.TimeoutStartSec=30s infinity").waits_forever());
+        assert!(!ok("Service.TimeoutStopSec=30s").waits_forever());
+        assert!(!ok("Service.MemoryMax=infinity").waits_forever(), "only start and stop timeouts can hang a shutdown");
+    }
+
+    #[test]
     fn service_control_takes_services_and_timers_only_and_is_mutating() {
         let op = |u: &str| serde_json::from_str::<Operation>(&format!(r#"{{"op":"service_control","unit":"{u}","action":"stop"}}"#));
         assert!(op("smbd.service").is_ok() && op("apt-daily.timer").is_ok() && op("getty@tty1.service").is_ok());
@@ -1506,9 +1546,7 @@ mod tests {
     #[test]
     fn the_blocklist_protects_access_networking_the_fan_controller_and_overseer() {
         for blocked in [
-            "sshd.service",
-            "ssh.service",
-            "tailscaled.service",
+            "ssh@x.service",
             "acme-fan-controller.service",
             "overseerd.service",
             "overseer-exec.service",
@@ -1523,6 +1561,11 @@ mod tests {
             let p = protection(blocked).unwrap_or_else(|| panic!("{blocked} must be protected"));
             assert_eq!(p.level, ProtectionLevel::Blocked, "{blocked}");
             assert!(!p.text.is_empty());
+        }
+        // The lifelines are guarded since the owner's decision of 2026-12-10: a restart with a preflight and a rescue timer, and
+        // nothing else that could cut the host off (stop, disable, edits stay refused).
+        for guarded in ["sshd.service", "ssh.service", "ssh.socket", "tailscaled.service"] {
+            assert_eq!(protection(guarded).map(|p| p.level), Some(ProtectionLevel::Guarded), "{guarded}");
         }
         for warned in ["docker.service", "smbd.service", "libvirtd.service", "ollama.service"] {
             assert_eq!(protection(warned).map(|p| p.level), Some(ProtectionLevel::Warn), "{warned}");

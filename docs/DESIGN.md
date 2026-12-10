@@ -132,11 +132,13 @@ passkey ceremonies, cookies or web accounts.
 | `read` | status, verdicts, policy, logs, plans, services and ports, allowed file reads | agent key |
 | `plan` | run `Plan`, preview individual updates, dry-run restarts | agent key |
 | `apply` | start an update on a host | agent key plus the host's **approval mode** |
-| `restart` | services restart, reboot, guest shutdown | agent key plus the host's **approval mode** |
+| `restart` | start, restart, reload or reset-failed of an ordinary service, services restart, reboot, guest shutdown | agent key plus the host's **approval mode** |
+| `service` | stop, enable, disable (and `--now`) of an ordinary service or timer (2026-12-10) | agent key plus the host's **approval mode** for this class |
+| `critical` | restart of a careful or guarded service, any action on a unit the fleet policy requires, every override edit (2026-12-10) | a person, always: **no auto mode** |
 
 ### Approval mode (a setting, per host, per class)
 
-For each host, the `apply` class and the `restart` class each have a mode:
+For each host, the `apply`, `restart` and `service` classes each have a mode (`critical` and `access` have none; they always ask; since 2026-12-10, which tightens a host that had `restart = auto`):
 
 - **`ask`**: the request waits for a human to approve it on an enrolled device. The default.
 - **`auto`**: allowed without asking. May be limited to a maintenance window (outside it, `ask`).
@@ -339,7 +341,7 @@ Test hosts: the canary host (canary, already on 3.0.0a1), the second test host, 
 | 3 | iOS | In scope; owner holds Apple and Google accounts; store API credentials live outside this repository |
 | 4 | Roles | None for now: every enrolled device is an admin; accounts for others are a roadmap item |
 | 5 | Who can add servers | Any phone, computer or tablet; each server supports up to 8 addresses; connectivity tests visible |
-| 6 | Agent approval | Settled: a per-host setting for `apply` and `restart`, exactly two modes, ask (human) or auto |
+| 6 | Agent approval | Settled: a per-host setting per class (`apply`, `restart`, and since 2026-12-10 `service`), exactly two modes, ask (human) or auto; `critical` always asks |
 | 7 | Name | New name, Server Overseer; daemon `overseerd`, `overseer-exec`; may change later |
 | 8 | `unattended-upgrades` | Replace it; manage services like it here, show ports with connection links, allow reading code for user and agent |
 

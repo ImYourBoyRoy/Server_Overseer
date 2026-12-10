@@ -1,5 +1,5 @@
 {
-  "about": "Golden vectors for services::refusal_for / render / confirm_phrase (Rust) and renderRefusal / confirmPhrase (TypeScript).",
+  "about": "Golden vectors for services::refusal_for / render (Rust) and renderRefusal / render (TypeScript).",
   "refusals": [
     {
       "reason": "lifeline",
@@ -178,14 +178,49 @@
       "params": {},
       "override": false,
       "text": "This host's update rules require {unit} to be running. Stopping or disabling it makes the next update report a failed health check."
-    }
-  ],
-  "phrases": [
+    },
     {
-      "action": "restart",
-      "unit": "ssh.service",
-      "host": "builder",
-      "phrase": "restart ssh.service on builder"
+      "reason": "guarded_restart",
+      "params": {
+        "unit": "ssh.service"
+      },
+      "override": false,
+      "text": "Restarting ssh.service may cut your connection for a moment. Its settings are checked first, and if it does not come back within 90 seconds this host starts it again by itself."
+    },
+    {
+      "reason": "owner",
+      "params": {
+        "unit": "net-a.service",
+        "via": "managed by the network team"
+      },
+      "override": false,
+      "text": "net-a.service cannot be controlled from here. This host's rule: managed by the network team."
+    },
+    {
+      "reason": "owner",
+      "params": {
+        "unit": "net-a.service",
+        "via": "managed by the network team"
+      },
+      "override": true,
+      "text": "net-a.service cannot be changed from here. This host's rule: managed by the network team."
+    },
+    {
+      "reason": "preflight_failed",
+      "params": {
+        "unit": "ssh.service",
+        "first_line": "/etc/ssh/sshd_config line 3: Bad configuration option"
+      },
+      "override": false,
+      "text": "ssh.service's configuration has errors, so restarting it could lock you out: /etc/ssh/sshd_config line 3: Bad configuration option. Nothing was changed."
+    },
+    {
+      "reason": "guard_failed",
+      "params": {
+        "unit": "ssh.service"
+      },
+      "override": false,
+      "text": "The safety timer for ssh.service could not be set, so nothing was changed."
     }
   ],
   "renders": [
@@ -214,6 +249,43 @@
         "unit": "u"
       },
       "text": "unclosed {unit"
+    }
+  ],
+  "confirmations": [
+    {
+      "id": "override_set",
+      "unit": "cups.service",
+      "settings": [
+        [
+          "Service",
+          "Nice",
+          "5"
+        ],
+        [
+          "Service",
+          "Restart",
+          "on-failure"
+        ]
+      ],
+      "text": "Save these settings for cups.service: Service.Nice = 5, Service.Restart = on-failure. They replace this tool's current override file for it. cups.service is not restarted now; it uses them from its next start."
+    },
+    {
+      "id": "override_set",
+      "unit": "cups.service",
+      "settings": [
+        [
+          "Service",
+          "Nice",
+          ""
+        ]
+      ],
+      "text": "Save these settings for cups.service: Service.Nice reset to its default. They replace this tool's current override file for it. cups.service is not restarted now; it uses them from its next start."
+    },
+    {
+      "id": "override_remove",
+      "unit": "cups.service",
+      "settings": [],
+      "text": "Remove this tool's override file for cups.service? It goes back to its packaged settings. cups.service is not restarted now."
     }
   ]
 }

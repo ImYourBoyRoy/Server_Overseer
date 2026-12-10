@@ -233,3 +233,55 @@
   color: var(--text);
   opacity: 0.8;
 }
+.prot-list {
+  list-style: none;
+  margin: 0.4rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.prot-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.prot-pattern {
+  overflow-wrap: anywhere;
+}
+.prot-why {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prot-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: flex-end;
+}
+.prot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+.prot-wide {
+  flex-basis: 100%;
+}
+.prot-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.prot-help {
+  flex-basis: 100%;
+  margin: 0;
+}
+.prot-add {
+  margin: 0;
+}

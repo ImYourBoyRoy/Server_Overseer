@@ -528,6 +528,10 @@ test('saving a policy says in plain sentences what will change', () => {
   const gone = copy();
   gone.before_reboot = [task('b')];
   assert.deepEqual(policyChanges(base, gone), ['Removed before the reboot: T a.']);
+  const guarded = { ...copy(), services: { protect: [{ pattern: 'net-*', level: 'guarded' as const, why: 'the network team' }] } };
+  assert.deepEqual(policyChanges(base, guarded), ['Protection: net-* is now guarded.']);
+  assert.deepEqual(policyChanges(guarded, base), ['Protection: the rule for net-* is removed.']);
+  assert.deepEqual(policyChanges(guarded, { ...guarded, services: { protect: [{ pattern: 'net-*', level: 'blocked' as const, why: '' }] } }), ['Protection: the rule for net-* changed (blocked).']);
 });
 
 test('an issue that has a fix offers it, and the same fix on several servers gets one button', () => {

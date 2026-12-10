@@ -25,6 +25,8 @@ const PS: &str = include_str!("../../overseer-exec/tests/fixtures/fake-ps.sh");
 const WHO: &str = include_str!("../../overseer-exec/tests/fixtures/fake-who.sh");
 const VIRSH: &str = include_str!("../../overseer-exec/tests/fixtures/fake-virsh.sh");
 const DOCKER: &str = include_str!("../../overseer-exec/tests/fixtures/fake-docker.sh");
+const SSHD: &str = include_str!("../../overseer-exec/tests/fixtures/fake-sshd.sh");
+const ACCOUNT_TOOL: &str = include_str!("../../overseer-exec/tests/fixtures/fake-account-tool.sh");
 
 fn built_rows() -> Vec<&'static Capability> {
     service_capabilities().iter().filter(|c| phase_built(c.phase)).collect()
@@ -154,23 +156,15 @@ fn only_rows_an_agent_may_ask_for_have_request_tools_and_nothing_takes_a_confirm
             }
         }
     }
-    // A tool named for the service manager is a row, or the one documented legacy tool.
+    // A tool named for the service manager is a row. The legacy `request_service_control` was replaced in S2 by one tool per action.
     let table: BTreeSet<&str> = service_capabilities().iter().filter_map(|c| c.mcp).collect();
     for n in &names {
         if n.starts_with("request_service_") {
-            assert!(
-                table.contains(n.as_str()) || n == "request_service_control",
-                "{n} is neither a table row nor the documented legacy tool"
-            );
+            assert!(table.contains(n.as_str()), "{n} is not a table row");
         }
     }
-    for legacy in ["read_unit", "request_service_control"] {
-        assert!(names.contains(legacy), "the legacy tool {legacy} stays");
-    }
-    let legacy = tool_named("request_service_control").unwrap();
-    let actions: Vec<&str> =
-        legacy["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert_eq!(actions, ["start", "stop", "restart", "enable", "disable"], "the legacy tool's enum did not change");
+    assert!(names.contains("read_unit"), "the legacy read alias stays");
+    assert!(!names.contains("request_service_control"), "the legacy change tool is gone");
     for t in &all {
         let props = t["inputSchema"]["properties"].as_object().unwrap();
         assert!(!props.contains_key("confirm"), "{}: an agent can never supply a typed confirmation", t["name"]);
@@ -217,10 +211,24 @@ async fn rig(extra: &str) -> Rig {
         poll: Duration::from_millis(40),
         loadavg_path: dir.path().join("no-loadavg"),
         unit_dir: dir.path().join("units"),
+        sshd: script(dir.path(), "fake-sshd.sh", SSHD),
+        guard_rescue_secs: 90,
         allowed_uids: vec![me],
         socket_gid: None,
         account_record: dir.path().join("install.json"),
-        account: overseer_exec::AccountConfig::production(),
+        // Every tool the account change and the guarded restart's rescue timer run is a fake that only records its call:
+        // this test never reaches the real `systemd-run` of the machine it runs on.
+        account: overseer_exec::AccountConfig {
+            useradd: script(dir.path(), "fake-useradd.sh", ACCOUNT_TOOL),
+            groupadd: script(dir.path(), "fake-groupadd.sh", ACCOUNT_TOOL),
+            groupdel: script(dir.path(), "fake-groupdel.sh", ACCOUNT_TOOL),
+            systemd_run: script(dir.path(), "fake-systemd-run.sh", ACCOUNT_TOOL),
+            template_dir: dir.path().join("templates"),
+            daemon_socket: dir.path().join("overseerd.sock"),
+            restart_delay: Duration::from_secs(1),
+            verify_within: Duration::from_millis(1500),
+            verify_poll: Duration::from_millis(50),
+        },
         grace: Duration::from_secs(30),
         probe_timeout: Duration::from_secs(20),
         zoneinfo_dir: dir.path().join("no-zoneinfo"),
@@ -291,15 +299,9 @@ enum Expect {
 }
 
 /// Run one `unit` + `action` through the CLI, the MCP tool and the executor itself, and hold them to one answer.
-async fn same_answer(extra: &str, unit: &str, action: ServiceAction, expect: Expect) {
-    // Stop, enable and disable have no tool of their own until S2: they go through the legacy `request_service_control`.
-    let legacy = matches!(action, ServiceAction::Stop | ServiceAction::Enable | ServiceAction::Disable);
-    let tool = if legacy { "request_service_control".to_string() } else { format!("request_service_{}", action.wire()) };
-    let args = if legacy {
-        json!({ "host": "builder", "unit": unit, "action": action.wire(), "reason": "test" })
-    } else {
-        json!({ "host": "builder", "unit": unit, "reason": "test" })
-    };
+async fn same_answer(extra: &str, unit: &str, action: ServiceAction, expect: Expect, class: Class) {
+    let tool = format!("request_service_{}", action.wire());
+    let args = json!({ "host": "builder", "unit": unit, "reason": "test" });
     let r = rig(extra).await;
     let verb = action.cli();
     let u = ControllableUnit::new(unit).unwrap();
@@ -318,7 +320,11 @@ async fn same_answer(extra: &str, unit: &str, action: ServiceAction, expect: Exp
     let (mcp, mcp_error) = mcp_call(&server, &tool, args).await;
     let filed = server.store.load(1_000).unwrap().requests;
 
-    let o = cli(&r, &["service", verb, unit]);
+    // `enable --now` is the `enable` subcommand with a flag
+    let mut words: Vec<&str> = vec!["service"];
+    words.extend(verb.split_whitespace());
+    words.push(unit);
+    let o = cli(&r, &words);
     let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
     let raw = c.call(Operation::ServiceControl { unit: u, action }).await;
 
@@ -340,7 +346,7 @@ async fn same_answer(extra: &str, unit: &str, action: ServiceAction, expect: Exp
             assert!(planned.is_none(), "{unit} {verb}: {planned:?}");
             assert!(!mcp_error, "{unit} {verb}: {mcp}");
             assert_eq!(filed.len(), 1, "one request was filed");
-            assert_eq!(filed[0].class, Class::Restart, "a service change is filed in the class it always was");
+            assert_eq!(filed[0].class, class, "{unit} {verb}: the request is filed in the class the host gives the action");
             assert_eq!(mcp["state"], "pending");
             assert!(matches!(raw, Ok(Reply::Accepted { .. })), "{unit} {verb}: {raw:?}");
             let care = overseer::service_care(&info, action);
@@ -359,25 +365,179 @@ async fn same_answer(extra: &str, unit: &str, action: ServiceAction, expect: Exp
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lifeline_is_refused_with_one_sentence_on_every_surface() {
-    same_answer("", "ssh.service", ServiceAction::Stop, Expect::Refused).await;
+    same_answer("", "ssh.service", ServiceAction::Stop, Expect::Refused, Class::Critical).await;
+    for a in [ServiceAction::Disable, ServiceAction::DisableNow, ServiceAction::Enable] {
+        same_answer("", "tailscaled.service", a, Expect::Refused, Class::Critical).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_alias_of_a_lifeline_is_refused_the_same_way() {
-    same_answer("ALIAS=sshd.service:ssh.service\n", "sshd.service", ServiceAction::Restart, Expect::Refused).await;
+    same_answer("ALIAS=sshd.service:ssh.service\n", "sshd.service", ServiceAction::Stop, Expect::Refused, Class::Critical).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_instance_of_a_protected_template_is_refused_the_same_way() {
-    same_answer("", "ssh@x.service", ServiceAction::Restart, Expect::Refused).await;
+    same_answer("", "ssh@x.service", ServiceAction::Restart, Expect::Refused, Class::Critical).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_container_runtime_may_be_restarted_but_every_surface_warns() {
-    same_answer("", "docker.service", ServiceAction::Restart, Expect::Care).await;
+    same_answer("", "docker.service", ServiceAction::Restart, Expect::Care, Class::Critical).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guarded_restart_of_a_lifeline_asks_with_care_on_every_surface_and_is_critical() {
+    same_answer("", "ssh.service", ServiceAction::Restart, Expect::Care, Class::Critical).await;
+    same_answer("", "tailscaled.service", ServiceAction::Restart, Expect::Care, Class::Critical).await;
+    same_answer("ALIAS=sshd.service:ssh.service\n", "sshd.service", ServiceAction::Restart, Expect::Care, Class::Critical).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_an_ordinary_unit_is_a_service_class_request_everywhere() {
+    same_answer("", "cups.service", ServiceAction::Stop, Expect::Allowed, Class::Service).await;
+    same_answer("", "cups.service", ServiceAction::Disable, Expect::Allowed, Class::Service).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ordinary_unit_is_allowed_everywhere_without_a_word() {
-    same_answer("", "cups.service", ServiceAction::Restart, Expect::Allowed).await;
+    same_answer("", "cups.service", ServiceAction::Restart, Expect::Allowed, Class::Restart).await;
+}
+
+// ---- S2 and S3 on the command line: one explicit yes, no typed phrase ---------------------------------------------------
+
+fn text(o: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+fn calls(r: &Rig) -> String {
+    std::fs::read_to_string(r.dir.path().join("calls.log")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guarded_restart_needs_yes_and_then_runs_checked_armed_and_cancelled() {
+    let r = rig("").await;
+    // no terminal and no --yes: one plain sentence, nothing runs
+    let o = cli(&r, &["service", "restart", "ssh.service"]);
+    let (_, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("may cut your connection for a moment") && err.contains("run it again with --yes"), "{err}");
+    assert!(!err.contains("type "), "no phrase is ever asked for: {err}");
+    assert!(!calls(&r).contains("restart") && !calls(&r).contains("sshd -t"), "{}", calls(&r));
+    // with --yes it runs: configuration check, timer armed, restart, timer cancelled
+    let o = cli(&r, &["service", "restart", "ssh.service", "--yes"]);
+    let (_, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    let c = calls(&r);
+    let at = |n: &str| c.find(n).unwrap_or_else(|| panic!("{n} missing: {c}"));
+    assert!(at("sshd -t") < at("--on-active=90") && at("--on-active=90") < at("systemctl restart -- ssh.service"), "{c}");
+    assert!(at("systemctl restart -- ssh.service") < at("systemctl stop -- overseer-guard-"), "{c}");
+    // a broken configuration stops it before anything is armed, with the check's own words
+    r_conf(&r, "SSHD_T=bad\n");
+    let before = calls(&r);
+    let o = cli(&r, &["service", "restart", "ssh.service", "--yes"]);
+    let (_, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("configuration has errors") && err.contains("Nothing was changed"), "{err}");
+    assert_eq!(calls(&r).matches("--on-active").count(), before.matches("--on-active").count(), "nothing new was armed");
+}
+
+fn r_conf(r: &Rig, extra: &str) {
+    std::fs::write(r.dir.path().join("fake.conf"), format!("STEPS=2\nDELAY=0.02\nACTION=reboot\n{extra}")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enable_and_disable_now_are_flags_of_their_subcommands() {
+    let r = rig("").await;
+    let o = cli(&r, &["service", "disable", "--now", "cups.service"]);
+    let (_, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert!(calls(&r).contains("systemctl disable --now -- cups.service"), "{}", calls(&r));
+    let o = cli(&r, &["service", "enable", "--now", "cups.service"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(calls(&r).contains("systemctl enable --now -- cups.service"), "{}", calls(&r));
+    // the plain forms leave the running state alone
+    let o = cli(&r, &["service", "disable", "cups.service"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(calls(&r).contains("systemctl disable -- cups.service"), "{}", calls(&r));
+    // a lifeline cannot be disabled, with or without --now
+    let o = cli(&r, &["service", "disable", "--now", "ssh.service"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("cannot be controlled from here"), "{}", text(&o).1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_override_is_confirmed_with_the_shared_sentence_and_one_yes() {
+    let r = rig("").await;
+    let o = cli(&r, &["service", "override", "set", "cups.service", "Service.Restart=on-failure", "Service.Nice=5"]);
+    let (_, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("Save these settings for cups.service: Service.Restart = on-failure, Service.Nice = 5.")
+            && err.contains("not restarted now")
+            && err.contains("run it again with --yes"),
+        "{err}"
+    );
+    assert!(!r.dir.path().join("units").join("cups.service.d").exists(), "nothing was written");
+    let o = cli(&r, &["service", "override", "set", "cups.service", "Service.Restart=on-failure", "Service.Nice=5", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    let file = std::fs::read_to_string(r.dir.path().join("units").join("cups.service.d").join("overseer.conf")).unwrap();
+    assert!(file.contains("Restart=on-failure") && file.contains("Nice=5"), "{file}");
+    // a person may set a timeout to infinity (an agent may not): the command line allows it
+    let o = cli(&r, &["service", "override", "set", "cups.service", "Service.TimeoutStopSec=infinity", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    // a setting that is not on the allow-list, and a lifeline, are refused before any question
+    let o = cli(&r, &["service", "override", "set", "cups.service", "Service.ExecStart=/bin/true", "--yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("not a setting that can be changed here"), "{}", text(&o).1);
+    let o = cli(&r, &["service", "override", "set", "ssh.service", "Service.Nice=5", "--yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("cannot be changed from here"), "{}", text(&o).1);
+    // removing asks the same way
+    let o = cli(&r, &["service", "override", "remove", "cups.service"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("Remove this tool's override file for cups.service?"), "{}", text(&o).1);
+    let o = cli(&r, &["service", "override", "remove", "cups.service", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(!r.dir.path().join("units").join("cups.service.d").join("overseer.conf").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_protection_rules_are_listed_added_and_removed_and_bad_ones_are_refused() {
+    let r = rig("").await;
+    let o = cli(&r, &["service", "protect", "list"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(text(&o).0.contains("no owner protection rules"), "{}", text(&o).0);
+    let o = cli(&r, &["service", "protect", "add", "cups.service", "--level", "guarded", "--why", "the print server"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(
+        text(&o).0.contains("cups.service") && text(&o).0.contains("guarded") && text(&o).0.contains("the print server"),
+        "{}",
+        text(&o).0
+    );
+    // the rule is in force: stop is refused with the owner's words, restart asks with care
+    let o = cli(&r, &["service", "stop", "cups.service"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("This host's rule: the print server"), "{}", text(&o).1);
+    let o = cli(&r, &["service", "restart", "cups.service"]);
+    assert!(text(&o).1.contains("may cut your connection"), "{}", text(&o).1);
+    // adding the same pattern again changes it instead of duplicating it
+    let o = cli(&r, &["service", "protect", "add", "CUPS.service", "--level", "blocked"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(text(&o).0.matches("cups.service").count() + text(&o).0.matches("CUPS.service").count(), 1, "{}", text(&o).0);
+    // the policy view shows them too
+    let o = cli(&r, &["policy", "show"]);
+    assert!(text(&o).0.contains("owner protection rules"), "{}", text(&o).0);
+    for bad in ["*", "cups", "a b.service", "../x.service"] {
+        let o = cli(&r, &["service", "protect", "add", bad, "--level", "blocked"]);
+        assert_eq!(o.status.code(), Some(1), "{bad}");
+    }
+    let o = cli(&r, &["service", "protect", "remove", "cups.service"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).1);
+    assert!(text(&o).0.contains("no owner protection rules"), "{}", text(&o).0);
+    let o = cli(&r, &["service", "protect", "remove", "cups.service"]);
+    assert_eq!(o.status.code(), Some(1), "removing what is not there says so");
+    // the policy file only carries the key when there is something in it (an older daemon refuses unknown keys)
+    let saved = std::fs::read_to_string(r.dir.path().join("state").join("policy.json")).unwrap();
+    assert!(!saved.contains("services"), "{saved}");
 }

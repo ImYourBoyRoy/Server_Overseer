@@ -1,25 +1,43 @@
 # ./docs/SERVICES_MANAGER.md
 # Service manager: one vocabulary across the app, the CLI and MCP (design)
 
-Status: **S0 and S1 built 2026-12-10, against fakes only (S2 to S5 are still a proposal).** The proposal was written 2026-12-08 by a
+Status: **S0 to S3 built 2026-12-10, against fakes only (S4 and S5 are still a proposal).** The proposal was written 2026-12-08 by a
 design agent without changing code. Built: the parity skeleton (capability table, wording table with reason ids, generated snapshot
 `app/src/lib/generated/service-table.json`, the parity tests of section 12), protection v2 (`resolve_protection` with its fuzz
-test), the S0 reads (`ListUnits`, the extended `ReadUnit`, `ReadJournal`) and the S1 actions (start, restart, reload, reset-failed
-and the old stop, enable, disable) through the unified pipeline, on all three surfaces (`overseer service ...`, the MCP tools
-`list_services`, `show_service`, `service_journal`, `request_service_{start,restart,reload,reset_failed}`, the app's Services tab);
-`StatusInfo.features` carries `services/1` and `services/2`. **Nothing ran on a real host**: every test uses the fake
-`systemctl`, `journalctl`, `docker` and a fixture `/proc`; the S0 read-only systemd checks of section 17 on a lab host are done
-separately, and no window was driven by a person. Deviations from this design, all deliberate: the lifelines (ssh, sshd,
-tailscaled, the daemon's own units, dbus, logind, journald, networkd, resolved) stay **blocked** for stop and restart exactly as
-before (owner questions 1 and 3 are undecided; the guarded restart, the `service` and `critical` classes and `confirm` are S2),
-so `ActionState.class` is always `restart` and `confirm` always `none`; `ProtectionLevel::Guarded` exists on the wire but the table
-does not produce it yet; an alias hit has reason `via_alias` with `via` set to the matched name (the `{via_sentence}` parameter was
-dropped); the existing sentences are kept word for word (so NetworkManager keeps its own sentence under reason `network`); `ufw`
-moved from warn to blocked (`out_of_scope`); a list row's `allowed` is computed from name, alias and trigger only (the run-time
-check also reads dependents and reserved ports); the legacy MCP tools `request_service_control` and `read_unit` stay until S2, and
-stop, enable and disable keep their CLI and app entry points although their table rows are phase S2; the app does not offer the
-`--now` forms; `explain.ts` keeps its own "job already running" sentence because a test pins it. Not built: the S2 to S5 rows
-(stop with guards, `--now`, override and protection rows, bulk, schedules step).
+tests), the S0 reads (`ListUnits`, the extended `ReadUnit`, `ReadJournal`), the S1 actions (start, restart, reload, reset-failed),
+and in S2 and S3 stop, enable and disable (also `--now`), the **guarded restart** of `ssh*` and `tailscaled` (`sshd -t` preflight for
+ssh, lifeline snapshot and collateral check, a transient `systemd-run` rescue timer armed before the restart and cancelled after the
+verified one, `resume_service_guards` at executor start), the approval classes `service` and `critical`, the owner's protection rules
+(`Policy.services.protect`, `overseer service protect list|add|remove`, the Rules-tab card), `RestartServices []` classification, and
+override editing on every surface (`overseer service override set|remove`, the MCP tools `request_set_override` and
+`request_remove_override`, the drawer's Settings tab with the shared wording; agents are refused `infinity` start and stop timeouts).
+`StatusInfo.features` carries `services/1`, `services/2` and `services/3`. **Nothing ran on a real host**: every test uses the fake
+`systemctl`, `journalctl`, `docker`, `sshd`, `systemd-run` and a fixture `/proc`; the guarded restart has never run on a real machine and
+must be rehearsed on a disposable guest first (section 18, H3). No window was driven by a person (the changed app screens were looked at
+in the built-in browser against a throwaway mock backend). Owner decisions of 2026-12-10 that this build follows: ssh* and
+tailscaled may be restarted with the guard; **no typed confirmation phrase anywhere for services** (CLI `--yes`, the app's plain
+confirm dialog, an MCP request waits for a person); three approval classes (`restart`, `service`, `critical`, the last with no auto
+mode); the other open questions keep the defaults of section 19.
+
+Deviations from this design, all deliberate: (1) there is no `confirm` field and no phrase: `ActionState.confirm` is `none` or
+`explicit` (a plain yes), and `confirm_needed`, `confirm_wrong` and 11.3's phrase do not exist; (2) the daemon's own two units, dbus,
+logind, journald, networkd, resolved and the firewall, networking, ipmi and fan units stay **blocked**, stop and disable of ssh* and
+tailscaled stay blocked, and a guarded unit offers only start, restart, reload and reset-failed; (3) a trigger or dependent note at
+level guarded or blocked makes the unit blocked, except for units of the same family (same stem: `ssh.service`, `ssh.socket`, the
+`sshd` alias), otherwise ssh could never restart itself; (4) when an owner rule and a built-in entry tie in level the built-in one is
+shown, an owner rule can only raise a level, and a pattern needs at least three characters that are not stars; (5) the `owner`
+sentence's parameter is `via` (the rule's own words), not `why`; (6) the guard record is `<state_dir>/guards/<jobid>.json` (0600) and
+the timer is `overseer-guard-<jobid>`; `Config` gained `sshd` and `guard_rescue_secs` (90); a failed restart leaves the timer armed
+and a second guarded restart of the same unit is refused as busy until it fires or the record is tidied; (7) disruptive requests fail
+closed (`Unavailable`) when the saved policy file is damaged, reads and gentle verbs do not; (8) the gateway expands
+`RestartServices []` into the verdict's explicit unit list and files the request in the strictest class among them, and an unreadable or
+empty verdict is an error; (9) the legacy MCP tool `request_service_control` is removed (`read_unit` stays as an alias of `show_service`);
+(10) per host at most 10 waiting service requests and 20 per minute including auto-run ones; (11) the app offers the `--now` forms as
+their own menu entries from the host's allowed list, not as a checkbox; (12) `ufw` stays blocked; (13) `explain.ts` keeps its own
+"job already running" sentence because a test pins it. **Tightening to know about:** a host that set `restart = auto` no longer lets an
+agent restart a careful or guarded service, touch a unit the update rules require, or edit an override without a person: those are
+class `critical`, which has no auto mode; stop, enable and disable moved to the new `service` class, which starts as `ask` on every host.
+Not built: S4 (bulk), S5 closeout, the schedules step.
 It answers the owner's request of 2026-12-08: "it would be VERY useful to be able
 to modify all of these services easily from the utility too ... make sure it ensures full continuity between UI, CLI, and MCP."
 It extends requirement **D1** (control services) and **D3** (read and edit units) in `docs/REQUIREMENTS.md`, which are today
@@ -43,7 +61,7 @@ protections are data on the host (section 5.6), never source.
    keeps its own copy of the rules. Today the app asks a compiled-in table (`service_protection` over `overseer_proto::protection`)
    and the gateway classifies by name only (`class_of`) [code]; both are too weak once aliases, sockets and host rules exist.
 3. **Protection is a level plus a reason, keyed on the unit's stem, aliases and relatives**, not on exact strings. Four levels:
-   `blocked` (read only), `guarded` (restart only, with a typed phrase and a rescue timer), `warn` (allowed, always asks a
+   `blocked` (read only), `guarded` (restart only, with a plain yes and a rescue timer), `warn` (allowed, always asks a
    person), none. Built-in lists cover Overseer itself, the machine's core, the lifelines (ssh, tailscaled) and what the owner put
    out of scope (firewall, networking, fan control, hardware management). The owner extends them per host in the typed policy
    (`services.protect`), and extensions can only add protection, never remove a built-in entry.
@@ -213,7 +231,7 @@ pub struct ActionState {
     pub action: ActionKey,               // the nine ServiceActions plus override_set and override_remove
     pub allowed: bool,
     pub class: Class,                    // restart | service | critical (section 7)
-    pub confirm: Confirm,                // none | phrase  (the phrase itself is derived, never sent: section 11.3)
+    pub confirm: Confirm,                // none | explicit  (as built: a plain yes, never a phrase)
     pub reason: Option<ReasonCode>,      // why not allowed, or why it needs care
     pub via: Option<String>,             // the protected unit the reason traces to (alias, trigger, dependent)
 }
@@ -253,14 +271,14 @@ pub enum ServiceAction { Start, Stop, Restart, Reload, ResetFailed, Enable, Enab
 
 `ServiceAction::ALL` (a `const` array, new) is the single list the tests walk. Wire names are snake_case (`reset_failed`,
 `enable_now`); CLI names are kebab-case (`reset-failed`, `enable --now`). The first five wire names that exist today are unchanged.
-`confirm` (added with `services/3`, S2) is only valid with `restart` and only the typed phrase of 11.3 is accepted; everything else is `Invalid`. Separate
+(As built there is no `confirm` field and no typed phrase: see the status line.) Separate
 actions instead of a `now: bool` keep every combination a single, nameable, classifiable capability and make "disable now"
 impossible to attach to the wrong verb.
 
 Override operations are unchanged on the wire (`SetOverride`, `RemoveOverride`); in the capability table and in `ActionState` they are the
 `ActionKey` values `override_set` and `override_remove`. In S1 the new `ServiceAction` variants (`reload`, `reset_failed`, `enable_now`,
 `disable_now`) are all added to the wire at once, because protection v2 and the post-conditions are shared; the CLI, MCP and app
-surfaces for the `--now` forms arrive in S2 (their capability rows say so).
+surfaces for the `--now` forms arrived in S2.
 
 Owner extension (5.6) rides on `GetPolicy` / `SetPolicy`: `Policy` gains `#[serde(default, skip_serializing_if = "ServiceRules::is_empty")]
 pub services: ServiceRules { protect: Vec<ProtectRule> }`, `ProtectRule { pattern, level, why }`. Writing the key only when non-empty
@@ -301,7 +319,7 @@ recorded; the content never is).
 | Level | Allowed | Refused |
 |---|---|---|
 | `blocked` | reads only | every action and every override |
-| `guarded` | `start`, `reload`, `reset-failed`, and **`restart` with a typed phrase** after a preflight and with a rescue timer | `stop`, `disable`, `enable`, `*-now`, overrides |
+| `guarded` | `start`, `reload`, `reset-failed`, and **`restart` with a plain yes** after a preflight and with a rescue timer | `stop`, `disable`, `enable`, `*-now`, overrides |
 | `warn` | everything, but `restart`, `stop`, `enable`, `disable` and overrides are class `critical` (a person always approves) and the surface shows the unit's sentence first | nothing |
 | (none) | everything | nothing |
 
@@ -353,6 +371,9 @@ dependency effects the closure check did not predict, when the executor survives
 rescue timer of 5.4 helps, and only for guarded restarts; that residual risk is stated in section 16 and 19.
 
 ### 5.4 Guarded restart: typed phrase, preflight, rescue timer, verify
+
+> **Decided 2026-12-10 (owner), as built:** there is no typed phrase for services. Where this section says phrase, read: CLI `--yes` (or an interactive "Continue? [y/N]"), the app's one-click confirm dialog that states what happens and how it recovers, and, for an agent, a person's approval of the request. The rest of the section (preflight, rescue timer, verification) is as built.
+
 
 [proposal; the pattern is the account switch's: write-ahead record, `systemd-run --on-active`, verify on start, undo on failure
 [code: `ops/accounts.rs`]]
@@ -531,8 +552,9 @@ Mechanism: `Class` gains `Service` and `Critical`; `Modes` gains `#[serde(defaul
 drops the field, which resets to `ask`: it fails safe); `Modes::get(Critical)` is `Ask` and `set_mode(Critical, Auto)` is an error with
 the words of the `access` one. The app's Agents panel shows `Updates`, `Restarts`, `Service changes`, and a locked row for `Critical`
 and `Access`. **Behaviour change to announce:** a host with `restart = auto` today lets an agent stop or disable a service
-automatically; after S2 that waits for a person unless `service = auto` is also set. It is a tightening and the owner has not seen it
-yet (open question 3).
+automatically; since S2 that waits for a person unless `service = auto` is also set, and a restart of a warn-level or guarded unit, any
+action on a unit the fleet policy requires and every override edit are class `critical` (no auto mode at all). It is a tightening
+(owner decision 2, 2026-12-10); README, `deploy/README.md`, `AGENTS.md`, the Agents panel and `docs/REQUIREMENTS.md` say so.
 
 ### 7.3 Class comes from the host (closes G8)
 
@@ -544,6 +566,9 @@ recorded in `Request.class`. The executor re-checks everything at run time. If t
 between the read and the run; it is stated in 16 (row 6).
 
 ### 7.4 The typed phrase and the approver
+
+> **Decided 2026-12-10 (owner), as built:** there is no typed phrase for services. Where this section says phrase, read: CLI `--yes` (or an interactive "Continue? [y/N]"), the app's one-click confirm dialog that states what happens and how it recovers, and, for an agent, a person's approval of the request. The rest of the section (preflight, rescue timer, verification) is as built.
+
 
 A `critical` request is never auto, so a person always runs it. For a guarded restart the approver types the phrase: the app's Agents
 panel shows the phrase field on that request; `overseer approvals approve <id> --confirm "<phrase>"` does the same; the typed text is
@@ -752,6 +777,9 @@ protection reasons; the other reasons stand alone. `{x}` are parameters. Existin
 
 ### 11.3 Confirmation phrases
 
+> **Decided 2026-12-10 (owner), as built:** there is no typed phrase for services. Where this section says phrase, read: CLI `--yes` (or an interactive "Continue? [y/N]"), the app's one-click confirm dialog that states what happens and how it recovers, and, for an agent, a person's approval of the request. The rest of the section (preflight, rescue timer, verification) is as built.
+
+
 | Use | Phrase | Where it is checked |
 |---|---|---|
 | guarded restart, one host | `restart {unit} on {host}` (for example `restart ssh.service on builder`) | the executor, against its own host name |
@@ -955,7 +983,7 @@ policy, not in tracked files.
 |---|---|---|
 | `services/1` | S0 | `ListUnits`, `ReadJournal`, the extended `UnitInfo` fields, `.socket` and `.path` names |
 | `services/2` | S1 | the new `ServiceAction` variants (`reload`, `reset_failed`, `enable_now`, `disable_now`), protection v2 (aliases, closure, collateral check, reserved ports), the unified restart pipeline |
-| `services/3` | S2 | `confirm`, guarded restart (phrase, preflight, rescue timer), `Policy.services.protect` |
+| `services/3` | S2 | guarded restart (preflight, rescue timer, `resume_service_guards`), the `service` and `critical` classes, `Policy.services.protect` |
 
 (S2 ships `services/3` because guarded restarts and owner rules must not be requested from a daemon that lacks them. Until S2 the
 `guarded` entries of 5.1 behave as `blocked`, exactly as they do today.)
@@ -1035,8 +1063,8 @@ plan runs on a real host; section 17.5 lists the read-only checks the owner may 
 | S1-8 | structural | masked, static, transient, template: refused with the table's sentences; none create a job |
 | S1-9 | post-conditions | `FAIL_VERB=start:cups.service` fails the job; a start that leaves the unit failed fails the job; a one-shot that finished `Result=success` passes |
 | S1-10 | reserved ports | a fixture process in a unit's cgroup listening on 9106: `reserved_port` blocked; the same under `docker.service`: warn with the port named |
-| S1-11 | existing tests | `service_control_runs_exactly_one_systemctl_verb_on_the_chosen_unit` and `protected_units_are_refused_before_anything_runs_or_is_recorded` keep passing; the first now also expects the read-back call; the protected list for the second keeps `sshd.service`, `ssh.service` as refused for `stop` and `disable` (S2: `restart` becomes `confirm_needed` for guarded units, so the table of expectations is edited in the same change) |
-| S2-1 | guarded restart | without `confirm`: `confirm_needed`; with a wrong phrase: `confirm_wrong`; with the right phrase and `sshd -t` good: `systemd-run --on-active=90s ... start -- ssh.service` recorded **before** `systemctl restart -- ssh.service`, then the timer stopped, the guard record gone; `SSHD_T=bad`: refused `preflight_failed`, no restart, no timer; `ARM_FAIL=1`: refused `guard_failed`, no restart; the phrase never appears in the audit file or the job log |
+| S1-11 | existing tests | `service_control_runs_exactly_one_systemctl_verb_on_the_chosen_unit` and `protected_units_are_refused_before_anything_runs_or_is_recorded` keep passing; the first now also expects the read-back call; the protected list for the second keeps `sshd.service`, `ssh.service` as refused for `stop` and `disable` (S2: `restart` becomes the guarded restart for guarded units, so the table of expectations is edited in the same change) |
+| S2-1 | guarded restart | (as built: no phrase; the CLI refuses without `--yes`) with `sshd -t` good: `systemd-run --on-active=90s ... start -- ssh.service` recorded **before** `systemctl restart -- ssh.service`, then the timer stopped, the guard record gone; `SSHD_T=bad`: refused `preflight_failed`, no restart, no timer; `ARM_FAIL=1`: refused `guard_failed`, no restart; the guard record and job log hold no secret |
 | S2-2 | executor start | a leftover guard record with the unit inactive: `start` issued once, record removed; with the unit active: record removed, no start |
 | S2-3 | `*_now` | `enable --now` issues one call with `--now`; the post-condition needs enabled and active |
 | S2-4 | `ufw` | blocked for every action (G3) |
@@ -1090,7 +1118,7 @@ Rating: likelihood and impact of the design being wrong or harmful, before any m
 | # | Risk | Likelihood | Impact | Mitigation | Rating |
 |---|---|---|---|---|---|
 | R1 | A protected-unit bypass in the matching (a name or relationship not foreseen) | medium | high (the daemon or ssh stopped) | stem matching on all names, closure check, collateral net, fuzz test, rescue timer for guarded restarts, console as the last resort | **medium** |
-| R2 | The guarded restart loosens today's `blocked` for ssh and tailscaled and misbehaves on a real host (a restart that drops a connection, a rescue timer that fires too early) | low to medium | high | disposable-guest rehearsal in S2, `sshd -t`, 90 s timer, typed phrase, never bulk, never auto; open question 1 lets the owner keep them blocked | **medium** |
+| R2 | The guarded restart loosens today's `blocked` for ssh and tailscaled and misbehaves on a real host (a restart that drops a connection, a rescue timer that fires too early) | low to medium | high | disposable-guest rehearsal in S2, `sshd -t`, 90 s timer, plain confirmation, never bulk, never auto; open question 1 lets the owner keep them blocked | **medium** |
 | R3 | A job record and log for every action grows the unbounded job directory (open decision) | high with heavy use | low per record, medium over time (`ListJobs` parses every file) | retention decision before S2 (open question 6); no change in this design | **medium** |
 | R4 | `systemctl show` with globs behaves differently across systemd versions (not available, slow, or prints manager properties) | medium | low (fallback list) | S0 read-only checks, documented fallback with fewer columns | **low** |
 | R5 | The closure check is incomplete or too strict (blocks legitimate stops; misses a path through `Wants`/`PartOf`, which do not propagate stops) | medium | medium | fail closed at the bound; collateral check; the person sees the reason sentence | **low to medium** |
@@ -1108,7 +1136,7 @@ fuzz test, the disposable-guest rehearsal and the fail-closed bounds.
 
 ## 20. Open questions for the owner (recommended default first)
 
-1. **ssh and tailscaled: guarded restart, or keep them fully blocked?** Today all three are blocked outright. The brief asks for a restart with a typed phrase and a guard.
+1. **ssh and tailscaled: guarded restart, or keep them fully blocked?** Today all three are blocked outright. The brief asks for a restart with a confirmation and a guard. **Decided 2026-12-10: allowed with the guard, no typed phrase.**
    Recommended: **guarded for `ssh*` and `tailscaled`**, shipped only after a disposable-guest rehearsal; until then they stay blocked. This loosens a protection, so it needs a yes.
 2. **UFW and the other firewall and networking units: blocked (not just a warning)?** Rule 6 says untouchable; today `ufw.service` is only `warn`.
    Recommended: **blocked**, together with `nftables`, `netfilter-persistent`, `netplan-*`, `ifup@` and the ipmi units.

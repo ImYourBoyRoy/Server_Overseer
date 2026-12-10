@@ -15,14 +15,16 @@ mod wording;
 pub use capabilities::{AgentAccess, CapKind, Capability, Param, Surface, capability_op, is_service_op, phase_built, service_capabilities};
 pub use filter::{EnableFilter, StateFilter, UnitFilter, UnitKind, UnitRow};
 pub use protection::{
-    Dependents, HostRules, Protection, ProtectionLevel, ProtectionNote, RESERVED_PORTS, UnitFacts, is_container_runtime, protection,
-    protection_by_name, resolve_protection, stem_of,
+    Dependents, HostRules, OWNER_DEFAULT_WHY, Protection, ProtectionLevel, ProtectionNote, RESERVED_PORTS, UnitFacts, is_container_runtime,
+    protection, protection_by_name, resolve_protection, rule_matches, stem_of,
 };
-pub use resolve::{ActionKey, ActionState, Confirm, PolicyNote, Structure, action_state, allowed_actions};
+pub use resolve::{
+    ActionKey, ActionState, Confirm, PolicyNote, Structure, action_state, allowed_actions, class_by_name, class_for, guarded_allows,
+};
 pub use snapshot::snapshot;
 pub use wording::{
-    ActionWords, Params, REASONS, ReasonCode, ReasonWords, action_words, all_actions, confirm_phrase, reason_words, refusal, refusal_for,
-    render, sentence_of,
+    ActionWords, CONFIRMATIONS, ConfirmWords, Params, REASONS, ReasonCode, ReasonWords, action_words, all_actions, confirmation,
+    reason_words, refusal, refusal_for, render, sentence_of, settings_words,
 };
 
 /// What this build of the daemon can do, as `StatusInfo.features` reports it. A newer client reads this before it relies
@@ -32,7 +34,12 @@ pub use wording::{
 /// * `services/1` (S0): `ListUnits`, `ReadJournal`, the extended `UnitInfo` fields, `.socket` and `.path` names.
 /// * `services/2` (S1): the new `ServiceAction` variants, protection v2 (aliases, triggers, dependents, reserved ports),
 ///   the unified restart pipeline.
-pub const FEATURES: &[&str] = &["schedule-preview/1", "services/1", "services/2"];
+/// * `services/3` (S2): the guarded restart of the lifelines (preflight, rescue timer, read-back), the `service` and
+///   `critical` approval classes in `ActionState`, and `Policy.services.protect` (the owner's protection rules).
+pub const FEATURES: &[&str] = &["schedule-preview/1", "services/1", "services/2", "services/3"];
+
+/// How long the transient rescue timer of a guarded restart waits before it starts the unit again.
+pub const GUARD_RESCUE_SECS: u64 = 90;
 
 /// The listing limits of `ListUnits` (section 4.2 of the design).
 pub const LIST_DEFAULT: usize = 500;

@@ -9,7 +9,7 @@
 
 import { daemonCall } from './api.ts';
 import table from './generated/service-table.json' with { type: 'json' };
-import type { ActionState, JournalLine, Operation, Protection, ProtectionNote, Reply, ServiceAction, ServiceItem, UnitFilter, UnitInfo, UnitKind, UnitRow } from './types.ts';
+import type { ActionState, ApprovalClass, JournalLine, Operation, Policy, ProtectRule, Protection, ProtectionLevel, ProtectionNote, Reply, ServiceAction, ServiceItem, UnitFilter, UnitInfo, UnitKind, UnitRow, UnitSetting } from './types.ts';
 import { ACTIONS } from './types.ts';
 
 // ---- the generated table -----------------------------------------------------------------------------
@@ -41,11 +41,27 @@ export interface Capability {
   params: { name: string }[];
 }
 
+export interface ClassWords {
+  id: ApprovalClass;
+  label: string;
+  covers: string;
+  /** False for the classes that always wait for a person. */
+  auto: boolean;
+}
+
+export interface ConfirmWords {
+  id: string;
+  params: string[];
+  sentence: string;
+}
+
 export interface ServiceTable {
   actions: ActionWords[];
   capabilities: Capability[];
-  confirm: { restart: string };
+  classes: ClassWords[];
+  confirmations: ConfirmWords[];
   features: string[];
+  guard_rescue_secs: number;
   reasons: ReasonWords[];
 }
 
@@ -63,12 +79,9 @@ export function isAction(name: string): name is ServiceAction {
   return Object.hasOwn(ACTIONS, name);
 }
 
-/** The two `--now` forms are planned (S2); no button offers them yet. */
-const PLANNED_ACTIONS: readonly ServiceAction[] = ['enable_now', 'disable_now'];
-
-/** The actions a screen may offer a button for today. */
+/** The actions a screen may offer a button for: every action this window knows (a newer daemon may add one it does not). */
 export function offerable(action: string): action is ServiceAction {
-  return isAction(action) && !PLANNED_ACTIONS.includes(action);
+  return isAction(action);
 }
 
 // ---- words ------------------------------------------------------------------------------------------
@@ -150,9 +163,49 @@ export function renderRefusal(reasonId: string, params: Record<string, string> =
   return `${unit} cannot be ${override ? 'changed' : 'controlled'} from here. ${sentence}`;
 }
 
-/** The phrase a guarded restart is confirmed with (S2): `restart ssh.service on builder`. */
-export function confirmPhrase(action: ServiceAction, unit: string, host: string): string {
-  return `${cliWord(action).split(' ')[0]} ${unit} on ${host}`;
+/**
+ * The sentence an override edit is confirmed with. The same text as Rust's `confirmation`, held equal by
+ * `service_wording.json`. There is no typed phrase for services: a person confirms with one click.
+ */
+export function confirmation(id: 'override_set' | 'override_remove', params: Record<string, string>): string {
+  const words = TABLE.confirmations.find((c) => c.id === id);
+  return words ? render(words.sentence, params) : '';
+}
+
+/** How a list of settings reads inside a confirmation: `Service.Nice = 5`; an empty value is a reset. Same as Rust's `settings_words`. */
+export function settingsWords(settings: readonly UnitSetting[]): string {
+  return settings.map((s) => (s.value === '' ? `${s.section}.${s.key} reset to its default` : `${s.section}.${s.key} = ${s.value}`)).join(', ');
+}
+
+/** The sentence under a restart that needs care (ssh, tailscaled): what happens and how it recovers. Empty for any other action. */
+export function guardedRestartSentence(unit: string): string {
+  return reasonSentence('guarded_restart', { unit });
+}
+
+/** How long the host waits before it starts a guarded unit again by itself. */
+export const GUARD_RESCUE_SECS: number = TABLE.guard_rescue_secs;
+
+/** The approval class an action falls in on a unit, as the host computed it; `restart` when the host did not say. */
+export function classOf(states: readonly ActionState[] | undefined, action: string): ApprovalClass {
+  return states?.find((a) => a.action === action)?.class ?? 'restart';
+}
+
+/** The classes a person can set to run at once, with their words. */
+export const MODE_CLASSES: ClassWords[] = TABLE.classes.filter((c) => c.auto);
+
+/** The classes that never run at once. */
+export const LOCKED_CLASSES: ClassWords[] = TABLE.classes.filter((c) => !c.auto && c.id !== 'access');
+
+/**
+ * What a person is told in the confirmation, beyond the action's own effect: the guarded-restart sentence (how it recovers),
+ * or the host's caution for a careful unit. Empty when there is nothing more to say. `care` is the host's own per-action
+ * sentence when the drawer has it.
+ */
+export function carefulSentence(unit: string, action: ServiceAction, protection: Pick<ProtectionNote, 'level' | 'reason' | 'via'> | null | undefined, care = ''): string {
+  if (care) return care;
+  if (protection?.level === 'guarded' && action === 'restart') return guardedRestartSentence(unit);
+  if (protection?.level === 'warn') return noteSentence(unit, protection);
+  return '';
 }
 
 /** The parameters a note's sentence needs: the row's name as `unit`, and the note's `via` (a unit, or the port). */
@@ -365,7 +418,7 @@ export function badgesOf(row: UnitRow, legacy?: Protection): Badge[] {
   return out;
 }
 
-/** Whether a row blocks every change: the host's own note says blocked or guarded (guarded is a restart with care, S2, and offers nothing yet). */
+/** Whether the host's note says blocked or guarded: the row says why, in words, beside whatever it still offers (a guarded unit offers a restart with care). */
 export function isProtected(row: Pick<UnitRow, 'protection'>, legacy?: Protection): boolean {
   const level = row.protection?.level ?? legacy?.level;
   return level === 'blocked' || level === 'guarded';
@@ -489,10 +542,87 @@ export const serviceStart = (host: string, unit: string, send: Send = daemonCall
 export const serviceRestart = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'restart', send);
 export const serviceReload = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'reload', send);
 export const serviceResetFailed = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'reset_failed', send);
-// The three existing actions keep working (they are rows of the table, phase S2 only for their new guards).
 export const serviceStop = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'stop', send);
 export const serviceEnable = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'enable', send);
+export const serviceEnableNow = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'enable_now', send);
 export const serviceDisable = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'disable', send);
+export const serviceDisableNow = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'disable_now', send);
+
+// ---- override files (S3) -----------------------------------------------------------------------------
+
+/** The typed operation that saves these settings as the unit's override file. Nothing restarts. */
+export function buildOverrideSetOp(unit: string, settings: readonly UnitSetting[]): Operation {
+  return { op: 'set_override', unit, settings: settings.map((s) => ({ ...s, value: s.value.trim() })) };
+}
+
+/** The typed operation that removes the unit's override file. */
+export function buildOverrideRemoveOp(unit: string): Operation {
+  return { op: 'remove_override', unit };
+}
+
+async function unitReply(host: string, op: Operation, send: Send): Promise<UnitInfo> {
+  const r = await send(host, op);
+  if (r.kind !== 'unit') throw unexpected(op.op);
+  return r.unit;
+}
+
+/** `service override set`: save the settings; the unit uses them from its next start. */
+export const serviceOverrideSet = (host: string, unit: string, settings: readonly UnitSetting[], send: Send = daemonCall) => unitReply(host, buildOverrideSetOp(unit, settings), send);
+
+/** `service override remove`: back to the packaged settings. */
+export const serviceOverrideRemove = (host: string, unit: string, send: Send = daemonCall) => unitReply(host, buildOverrideRemoveOp(unit), send);
+
+// ---- the owner's protection rules (S2) ---------------------------------------------------------------
+
+/** The levels an owner rule may set, mildest first, with the words a person reads. */
+export const PROTECT_LEVELS: { id: ProtectionLevel; text: string; help: string }[] = [
+  { id: 'warn', text: 'Careful', help: 'Allowed, with the sentence shown first. A restart or stop is a critical change for an agent: it always waits for you.' },
+  { id: 'guarded', text: 'Guarded', help: 'Only start, restart, reload and clear-failure are offered, and a restart is checked and has a safety timer.' },
+  { id: 'blocked', text: 'Blocked', help: 'Nothing can be done to it from here, by anyone.' },
+];
+
+/** The most characters of the sentence an owner rule carries. Same as the daemon's limit. */
+export const PROTECT_WHY_MAX = 80;
+
+/** The rules a policy carries (none when the daemon left the key out). */
+export function rulesOf(policy: Pick<Policy, 'services'> | null | undefined): ProtectRule[] {
+  return policy?.services?.protect ?? [];
+}
+
+/** A policy with these rules. The key is left out when there are none, so an older daemon still accepts the policy. */
+export function withRules<T extends Policy>(policy: T, rules: readonly ProtectRule[]): T {
+  const { services: _drop, ...rest } = policy;
+  return (rules.length ? { ...rest, services: { protect: rules.map((r) => ({ ...r })) } } : rest) as T;
+}
+
+/** What the app can check about a pattern before it asks the host; the host checks the same again. Empty when fine. */
+export function patternProblem(pattern: string): string {
+  const p = pattern.trim();
+  if (!p) return 'Type a unit name or a pattern such as net-*.';
+  if (p.length > 64) return 'At most 64 characters.';
+  if (!/^[A-Za-z0-9:_.@\\*-]+$/.test(p)) return 'Letters, digits and : _ . @ \\ * - only.';
+  if (p.startsWith('-')) return 'It cannot start with a dash.';
+  if (!/(\.service|\.timer|\.socket|\.path|\*)$/.test(p)) return 'End it with .service, .timer, .socket, .path or *.';
+  if (p.replace(/\*/g, '').length < 3) return 'Use at least three letters that are not stars.';
+  if ((p.match(/\*/g) ?? []).length > Math.ceil(p.length / 8)) return 'Too many stars for this length.';
+  return '';
+}
+
+/** `service protect list`: the owner's rules on this host. */
+export async function serviceProtectList(host: string, send: Send = daemonCall): Promise<{ revision: number; rules: ProtectRule[] }> {
+  const r = await send(host, { op: 'get_policy' });
+  if (r.kind !== 'policy') throw unexpected('get_policy');
+  return { revision: r.revision, rules: rulesOf(r.policy) };
+}
+
+/** `service protect add|remove`: replace the host's rules. Only the rules change; the update policy is written back as it was. */
+export async function serviceProtectSet(host: string, rules: readonly ProtectRule[], send: Send = daemonCall): Promise<{ revision: number; rules: ProtectRule[] }> {
+  const r = await send(host, { op: 'get_policy' });
+  if (r.kind !== 'policy') throw unexpected('get_policy');
+  const done = await send(host, { op: 'set_policy', expect_revision: r.revision, policy: withRules(r.policy, rules) });
+  if (done.kind !== 'policy') throw unexpected('set_policy');
+  return { revision: done.revision, rules: rulesOf(done.policy) };
+}
 
 // ---- journal text -----------------------------------------------------------------------------------
 

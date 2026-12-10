@@ -228,6 +228,12 @@ pub fn policy(revision: u64, p: &Policy, hooks: &[String], problems: &[String]) 
             out.push_str(&task_line(t));
         }
     }
+    if !p.services.protect.is_empty() {
+        out.push_str("owner protection rules:\n");
+        for line in protect_rules(p).lines() {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
     out.push_str(&format!("hooks installed: {}\n", if hooks.is_empty() { "none".to_string() } else { hooks.join(", ") }));
     for pr in problems {
         out.push_str(&format!("PROBLEM: {pr}\n"));
@@ -369,16 +375,46 @@ fn unit_params(unit: &str, via: Option<&str>) -> overseer_proto::services::Param
 /// The host's own sentence for why `action` is not allowed on this unit, or `None` when it is (or the host is too old to
 /// say: an older daemon sends no `actions`, and then its own refusal is the answer). Every surface prints this one text.
 pub fn service_refusal(info: &overseer_proto::UnitInfo, action: overseer_proto::ServiceAction) -> Option<String> {
+    action_refusal(info, overseer_proto::ActionKey::from(action), false)
+}
+
+/// [`service_refusal`] for any action key, an override edit included (`override_edit` picks "changed" over "controlled").
+pub fn action_refusal(info: &overseer_proto::UnitInfo, key: overseer_proto::ActionKey, override_edit: bool) -> Option<String> {
     use overseer_proto::services::{ReasonCode, refusal_for};
-    let a = info.actions.iter().find(|a| a.action == overseer_proto::ActionKey::from(action))?;
+    let a = info.actions.iter().find(|a| a.action == key)?;
     if a.allowed {
         return None;
     }
     let params = unit_params(&info.name, a.via.as_deref());
     Some(match a.reason {
-        Some(reason) => refusal_for(reason, &params, false),
-        None => refusal_for(ReasonCode::Unknown, &params, false),
+        Some(reason) => refusal_for(reason, &params, override_edit),
+        None => refusal_for(ReasonCode::Unknown, &params, override_edit),
     })
+}
+
+/// Whether the host would run this action as a guarded restart (a lifeline, or a unit the owner marked guarded).
+pub fn service_is_guarded_restart(info: &overseer_proto::UnitInfo, action: overseer_proto::ServiceAction) -> bool {
+    info.actions
+        .iter()
+        .find(|a| a.action == overseer_proto::ActionKey::from(action))
+        .is_some_and(|a| a.allowed && a.reason == Some(overseer_proto::ReasonCode::GuardedRestart))
+}
+
+/// The owner's protection rules, one per line (`service protect list`).
+pub fn protect_rules(p: &Policy) -> String {
+    if p.services.protect.is_empty() {
+        return "no owner protection rules (the built-in protection always applies)\n".into();
+    }
+    let mut out = String::new();
+    for r in &p.services.protect {
+        let level = match r.level {
+            overseer_proto::ProtectionLevel::Blocked => "blocked",
+            overseer_proto::ProtectionLevel::Guarded => "guarded",
+            overseer_proto::ProtectionLevel::Warn => "warn",
+        };
+        out.push_str(&format!("{:<36} {:<8} {}\n", r.pattern, level, r.why));
+    }
+    out
 }
 
 /// The sentence a person is shown before an allowed action on a unit that needs care (a warning), or `None`.

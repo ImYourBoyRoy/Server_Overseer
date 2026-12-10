@@ -40,6 +40,10 @@ pub struct Config {
     pub uptime_path: PathBuf,
     /// Where the load average is read (tests point this at nothing so a busy build machine cannot flip a result).
     pub loadavg_path: PathBuf,
+    /// `sshd`, which a guarded restart of the ssh units runs as `sshd -t` (a configuration check that changes nothing) first.
+    pub sshd: PathBuf,
+    /// Seconds the transient rescue timer of a guarded restart waits before it starts the unit again (90 in production).
+    pub guard_rescue_secs: u64,
     /// Where administrator unit overrides live (`<unit>.d/overseer.conf` goes under it).
     pub unit_dir: PathBuf,
     /// Only these uids may connect (overseerd's user, and root).
@@ -154,6 +158,8 @@ impl Config {
             proc_dir: PathBuf::from("/proc"),
             uptime_path: PathBuf::from("/proc/uptime"),
             loadavg_path: PathBuf::from("/proc/loadavg"),
+            sshd: PathBuf::from("/usr/sbin/sshd"),
+            guard_rescue_secs: overseer_proto::services::GUARD_RESCUE_SECS,
             unit_dir: PathBuf::from("/etc/systemd/system"),
             allowed_uids,
             socket_gid,

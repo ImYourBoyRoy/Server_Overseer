@@ -12,14 +12,11 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const golden = (name: string) => JSON.parse(readFileSync(new URL(`../../../crates/overseer-proto/tests/golden/${name}`, import.meta.url), 'utf8'));
 const TABLE = services.TABLE;
 
-/** The three existing actions stay exported although the table plans their new guards for a later phase. */
-const KEPT = ['serviceStop', 'serviceEnable', 'serviceDisable'];
-
 test('1. every built capability has its app function, and every service* export is a row of the table', () => {
   const exported = Object.keys(services).filter((k) => /^service[A-Z]/.test(k));
   const apps = TABLE.capabilities.map((c) => c.app);
   for (const c of TABLE.capabilities) {
-    if (c.built || KEPT.includes(c.app)) assert.equal(typeof (services as Record<string, unknown>)[c.app], 'function', `${c.id} should export ${c.app}`);
+    if (c.built) assert.equal(typeof (services as Record<string, unknown>)[c.app], 'function', `${c.id} should export ${c.app}`);
     else assert.equal((services as Record<string, unknown>)[c.app], undefined, `${c.id} is planned (${c.phase}); ${c.app} must not exist yet`);
   }
   for (const name of exported) assert.ok(apps.includes(name), `${name} is exported but no capability row names it`);
@@ -33,29 +30,33 @@ test('2. the operations and actions in the table are the ones the app types know
   }
   assert.deepEqual(Object.keys(ACTIONS).sort(), TABLE.actions.map((a) => a.action).sort(), 'the nine wire actions are the same set');
   assert.deepEqual(services.ALL_ACTIONS, TABLE.actions.map((a) => a.action));
-  for (const f of ['services/1', 'services/2']) assert.ok(TABLE.features.includes(f), `${f} is a feature of this build`);
+  for (const f of ['services/1', 'services/2', 'services/3']) assert.ok(TABLE.features.includes(f), `${f} is a feature of this build`);
   // A built control row builds the typed operation it names.
   for (const c of TABLE.capabilities.filter((x) => x.built && x.action)) {
     assert.deepEqual(services.buildOp('cups.service', c.action as ServiceAction), { op: c.op, unit: 'cups.service', action: c.action });
   }
 });
 
-test('3. refusals, renders and confirm phrases equal the Rust golden vectors', () => {
+test('3. refusals, renders and confirmations equal the Rust golden vectors; no typed phrase exists', () => {
   const g = golden('service_wording.json');
-  assert.ok(g.refusals.length >= 20 && g.renders.length >= 4 && g.phrases.length >= 1);
+  assert.ok(g.refusals.length >= 20 && g.renders.length >= 4 && g.confirmations.length >= 3);
+  assert.equal(g.phrases, undefined);
+  assert.equal(Object.hasOwn(services, 'confirmPhrase'), false, 'services never ask for a typed phrase (owner, 2026-12-10)');
+  assert.equal(Object.hasOwn(TABLE, 'confirm'), false);
   for (const r of g.refusals) assert.equal(services.renderRefusal(r.reason, r.params, r.override), r.text, `${r.reason} ${JSON.stringify(r.params)}`);
   for (const r of g.renders) assert.equal(services.render(r.template, r.params), r.text, r.template);
-  for (const p of g.phrases) assert.equal(services.confirmPhrase(p.action, p.unit, p.host), p.phrase);
-  // The template the table carries is the restart phrase.
-  assert.equal(services.render(TABLE.confirm.restart, { unit: 'ssh.service', host: 'builder' }), 'restart ssh.service on builder');
+  for (const c of g.confirmations as { id: 'override_set' | 'override_remove'; unit: string; settings: string[][]; text: string }[]) {
+    const settings = c.settings.map(([section, key, value]) => ({ section: section as 'Service', key, value }));
+    assert.equal(services.confirmation(c.id, { unit: c.unit, settings: services.settingsWords(settings) }), c.text);
+  }
 });
 
-test('3b. every action word in the table is what label, effect and the confirm phrase return', () => {
+test('3b. every action word in the table is what label, effect and done return', () => {
   for (const a of TABLE.actions) {
     assert.equal(services.label(a.action), a.label);
     assert.equal(services.effect(a.action), a.effect);
     assert.equal(services.doneWord(a.action), a.done);
-    assert.equal(services.confirmPhrase(a.action, 'u.service', 'h'), `${a.cli.split(' ')[0]} u.service on h`);
+    assert.equal(services.cliWord(a.action), a.cli);
   }
 });
 

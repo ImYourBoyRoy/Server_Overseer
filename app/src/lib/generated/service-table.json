@@ -228,6 +228,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S1",
@@ -253,6 +267,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S1",
@@ -278,6 +306,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S1",
@@ -303,6 +345,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S1",
@@ -314,8 +370,8 @@
       "action": "stop",
       "agents": "ask",
       "app": "serviceStop",
-      "built": false,
-      "class": "restart",
+      "built": true,
+      "class": "service",
       "cli": "service stop",
       "id": "service.stop",
       "kind": "change",
@@ -328,6 +384,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S2",
@@ -339,8 +409,8 @@
       "action": "enable",
       "agents": "ask",
       "app": "serviceEnable",
-      "built": false,
-      "class": "restart",
+      "built": true,
+      "class": "service",
       "cli": "service enable",
       "id": "service.enable",
       "kind": "change",
@@ -353,6 +423,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S2",
@@ -364,8 +448,8 @@
       "action": "enable_now",
       "agents": "ask",
       "app": "serviceEnableNow",
-      "built": false,
-      "class": "restart",
+      "built": true,
+      "class": "service",
       "cli": "service enable --now",
       "id": "service.enable_now",
       "kind": "change",
@@ -378,6 +462,27 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--now",
+          "name": "now",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S2",
@@ -389,8 +494,8 @@
       "action": "disable",
       "agents": "ask",
       "app": "serviceDisable",
-      "built": false,
-      "class": "restart",
+      "built": true,
+      "class": "service",
       "cli": "service disable",
       "id": "service.disable",
       "kind": "change",
@@ -403,6 +508,20 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S2",
@@ -414,8 +533,8 @@
       "action": "disable_now",
       "agents": "ask",
       "app": "serviceDisableNow",
-      "built": false,
-      "class": "restart",
+      "built": true,
+      "class": "service",
       "cli": "service disable --now",
       "id": "service.disable_now",
       "kind": "change",
@@ -428,6 +547,27 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--now",
+          "name": "now",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--detach",
+          "name": "detach",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S2",
@@ -439,14 +579,36 @@
       "action": null,
       "agents": "ask",
       "app": "serviceOverrideSet",
-      "built": false,
-      "class": null,
+      "built": true,
+      "class": "critical",
       "cli": "service override set",
       "id": "service.override_set",
       "kind": "change",
       "mcp": "request_set_override",
       "op": "set_override",
-      "params": [],
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "unit",
+          "required": true,
+          "shape": "unit name"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "settings",
+          "required": true,
+          "shape": "array of {section, key, value}, at most 24"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
+        }
+      ],
       "phase": "S3",
       "since": "baseline",
       "summary": "Save a few allow-listed settings in this tool's own override file for a unit.",
@@ -456,8 +618,8 @@
       "action": null,
       "agents": "ask",
       "app": "serviceOverrideRemove",
-      "built": false,
-      "class": null,
+      "built": true,
+      "class": "critical",
       "cli": "service override remove",
       "id": "service.override_remove",
       "kind": "change",
@@ -470,6 +632,13 @@
           "name": "unit",
           "required": true,
           "shape": "unit name"
+        },
+        {
+          "agent_visible": false,
+          "cli_flag": "--yes",
+          "name": "yes",
+          "required": false,
+          "shape": "boolean"
         }
       ],
       "phase": "S3",
@@ -481,7 +650,7 @@
       "action": null,
       "agents": "read",
       "app": "serviceProtectList",
-      "built": false,
+      "built": true,
       "class": null,
       "cli": "service protect list",
       "id": "service.protect_list",
@@ -498,14 +667,36 @@
       "action": null,
       "agents": "never",
       "app": "serviceProtectSet",
-      "built": false,
+      "built": true,
       "class": null,
       "cli": "service protect add|remove",
       "id": "service.protect_set",
       "kind": "admin",
       "mcp": null,
       "op": "set_policy",
-      "params": [],
+      "params": [
+        {
+          "agent_visible": true,
+          "cli_flag": null,
+          "name": "pattern",
+          "required": true,
+          "shape": "unit name pattern"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--level",
+          "name": "level",
+          "required": false,
+          "shape": "blocked|guarded|warn"
+        },
+        {
+          "agent_visible": true,
+          "cli_flag": "--why",
+          "name": "why",
+          "required": false,
+          "shape": "text, at most 80 characters"
+        }
+      ],
       "phase": "S2",
       "since": "services/3",
       "summary": "Add or remove an owner protection rule.",
@@ -543,15 +734,63 @@
       ]
     }
   ],
-  "confirm": {
-    "restart": "restart {unit} on {host}"
-  },
+  "classes": [
+    {
+      "auto": true,
+      "covers": "Installing updates.",
+      "id": "apply",
+      "label": "Updates"
+    },
+    {
+      "auto": true,
+      "covers": "Restarting services the update verdict lists, rebooting, shutting down, and starting, restarting, reloading or clearing a failure of an ordinary service.",
+      "id": "restart",
+      "label": "Restarts"
+    },
+    {
+      "auto": true,
+      "covers": "Stopping, enabling and disabling an ordinary service or timer (also with start or stop now).",
+      "id": "service",
+      "label": "Service changes"
+    },
+    {
+      "auto": false,
+      "covers": "Restarting or stopping a careful or guarded service (Docker, file shares, ssh, tailscaled), anything on a service the update rules require, and every override of a unit's settings.",
+      "id": "critical",
+      "label": "Critical changes"
+    },
+    {
+      "auto": false,
+      "covers": "Who may call the daemon and which account it runs as.",
+      "id": "access",
+      "label": "Access and accounts"
+    }
+  ],
+  "confirmations": [
+    {
+      "id": "override_set",
+      "params": [
+        "unit",
+        "settings"
+      ],
+      "sentence": "Save these settings for {unit}: {settings}. They replace this tool's current override file for it. {unit} is not restarted now; it uses them from its next start."
+    },
+    {
+      "id": "override_remove",
+      "params": [
+        "unit"
+      ],
+      "sentence": "Remove this tool's override file for {unit}? It goes back to its packaged settings. {unit} is not restarted now."
+    }
+  ],
   "features": [
     "schedule-preview/1",
     "services/1",
-    "services/2"
+    "services/2",
+    "services/3"
   ],
   "generated_by": "cargo run -p overseer-proto --example dump_service_table (scripts/gen-service-table.sh)",
+  "guard_rescue_secs": 90,
   "reasons": [
     {
       "id": "self",
@@ -767,30 +1006,20 @@
     {
       "id": "owner",
       "params": [
-        "why"
+        "via"
       ],
       "protection": true,
-      "sentence": "This host's rule: {why}.",
+      "sentence": "This host's rule: {via}.",
       "short": "protected: this host's rule"
     },
     {
-      "id": "confirm_needed",
+      "id": "guarded_restart",
       "params": [
-        "unit",
-        "phrase"
+        "unit"
       ],
       "protection": false,
-      "sentence": "Restarting {unit} may cut your connection for a moment. To go ahead, send this confirmation exactly: {phrase}",
-      "short": "restart needs confirmation"
-    },
-    {
-      "id": "confirm_wrong",
-      "params": [
-        "phrase"
-      ],
-      "protection": false,
-      "sentence": "The confirmation did not match, so nothing was done. It must be exactly: {phrase}",
-      "short": ""
+      "sentence": "Restarting {unit} may cut your connection for a moment. Its settings are checked first, and if it does not come back within 90 seconds this host starts it again by itself.",
+      "short": "restart is guarded"
     },
     {
       "id": "preflight_failed",

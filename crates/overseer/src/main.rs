@@ -88,6 +88,69 @@ struct ActionArgs {
     detach: bool,
 }
 
+#[derive(clap::Args)]
+struct NowArgs {
+    unit: String,
+    /// Also start it now (enable) or stop it now (disable), in the same step.
+    #[arg(long)]
+    now: bool,
+    /// Go ahead with a unit that needs care without asking (needed when there is no terminal to ask on).
+    #[arg(long)]
+    yes: bool,
+    /// Start it and return the job id instead of following the log.
+    #[arg(long)]
+    detach: bool,
+}
+
+/// This tool's own override file for a unit: a few allow-listed settings (timeouts, limits, restart policy).
+#[derive(Subcommand)]
+enum OverrideCmd {
+    /// Save settings.
+    Set {
+        unit: String,
+        /// One or more `SECTION.KEY=VALUE`, for example `Service.Restart=on-failure`. They replace the current override.
+        #[arg(required = true, value_name = "SECTION.KEY=VALUE")]
+        settings: Vec<String>,
+        /// Go ahead without asking (needed when there is no terminal to ask on).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove.
+    Remove {
+        unit: String,
+        /// Go ahead without asking (needed when there is no terminal to ask on).
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LevelArg {
+    Blocked,
+    Guarded,
+    Warn,
+}
+
+/// The extra protection this host's owner adds on top of the built-in table (it only adds, never lowers).
+#[derive(Subcommand)]
+enum ProtectCmd {
+    /// List the owner's protection rules.
+    List,
+    /// Add a rule (or change the level of the rule with the same pattern).
+    Add {
+        /// A unit name or a pattern with `*`, ending in `.service`, `.timer`, `.socket`, `.path` or `*`.
+        pattern: String,
+        /// blocked: no action at all; guarded: restart only, with care; warn: a caution before any change.
+        #[arg(long, value_enum)]
+        level: LevelArg,
+        /// Why, in a few words (shown to everyone who is refused).
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Remove the rule with this pattern.
+    Remove { pattern: String },
+}
+
 /// The service manager. Each subcommand's one-line help is the capability table's summary (patched in by `command()`).
 #[derive(Subcommand)]
 enum ServiceCmd {
@@ -124,21 +187,52 @@ enum ServiceCmd {
     /// Clear failure.
     ResetFailed(ActionArgs),
     /// Enable.
-    Enable(ActionArgs),
+    Enable(NowArgs),
     /// Disable.
-    Disable(ActionArgs),
+    Disable(NowArgs),
+    /// Edit this tool's override file for a unit.
+    Override {
+        #[command(subcommand)]
+        cmd: OverrideCmd,
+    },
+    /// The owner's own protection rules for this host.
+    Protect {
+        #[command(subcommand)]
+        cmd: ProtectCmd,
+    },
+}
+
+/// The unit, the confirmation and the detach choice of an action subcommand, whichever flags it has.
+struct ActionCall<'a> {
+    action: ServiceAction,
+    unit: &'a str,
+    yes: bool,
+    detach: bool,
 }
 
 impl ServiceCmd {
-    fn action(&self) -> Option<(ServiceAction, &ActionArgs)> {
+    fn action(&self) -> Option<ActionCall<'_>> {
+        fn plain(action: ServiceAction, a: &ActionArgs) -> ActionCall<'_> {
+            ActionCall { action, unit: &a.unit, yes: a.yes, detach: a.detach }
+        }
         Some(match self {
-            ServiceCmd::Start(a) => (ServiceAction::Start, a),
-            ServiceCmd::Stop(a) => (ServiceAction::Stop, a),
-            ServiceCmd::Restart(a) => (ServiceAction::Restart, a),
-            ServiceCmd::Reload(a) => (ServiceAction::Reload, a),
-            ServiceCmd::ResetFailed(a) => (ServiceAction::ResetFailed, a),
-            ServiceCmd::Enable(a) => (ServiceAction::Enable, a),
-            ServiceCmd::Disable(a) => (ServiceAction::Disable, a),
+            ServiceCmd::Start(a) => plain(ServiceAction::Start, a),
+            ServiceCmd::Stop(a) => plain(ServiceAction::Stop, a),
+            ServiceCmd::Restart(a) => plain(ServiceAction::Restart, a),
+            ServiceCmd::Reload(a) => plain(ServiceAction::Reload, a),
+            ServiceCmd::ResetFailed(a) => plain(ServiceAction::ResetFailed, a),
+            ServiceCmd::Enable(a) => ActionCall {
+                action: if a.now { ServiceAction::EnableNow } else { ServiceAction::Enable },
+                unit: &a.unit,
+                yes: a.yes,
+                detach: a.detach,
+            },
+            ServiceCmd::Disable(a) => ActionCall {
+                action: if a.now { ServiceAction::DisableNow } else { ServiceAction::Disable },
+                unit: &a.unit,
+                yes: a.yes,
+                detach: a.detach,
+            },
             _ => return None,
         })
     }
@@ -151,9 +245,17 @@ fn command() -> clap::Command {
     cmd = cmd.mut_subcommand("service", |svc| {
         let mut svc = svc;
         for cap in overseer_proto::services::service_capabilities() {
-            let Some(name) = cap.cli.and_then(|c| c.strip_prefix("service ")).filter(|n| !n.contains(' ')) else { continue };
-            if svc.find_subcommand(name).is_some() {
-                svc = svc.mut_subcommand(name, |s| s.about(cap.summary));
+            let Some(rest) = cap.cli.and_then(|c| c.strip_prefix("service ")) else { continue };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            match words.as_slice() {
+                [name] if !name.contains('|') && svc.find_subcommand(name).is_some() => {
+                    svc = svc.mut_subcommand(name, |s| s.about(cap.summary));
+                }
+                // a subcommand of a group: `service override set`, `service protect list`
+                [group, name] if !name.contains('|') && !name.starts_with("--") && svc.find_subcommand(group).is_some() => {
+                    svc = svc.mut_subcommand(group, |g| g.mut_subcommand(name, |s| s.about(cap.summary)));
+                }
+                _ => {}
             }
         }
         svc
@@ -224,6 +326,8 @@ impl RunFlags {
 enum ApprovalClass {
     Apply,
     Restart,
+    /// Stop, enable and disable of an ordinary service. (Critical requests have no mode: they always wait for a person.)
+    Service,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -617,7 +721,7 @@ async fn run_approvals(
                 );
             }
             for (h, m) in &book.modes {
-                println!("mode {h}: apply {:?}, restart {:?}", m.apply, m.restart);
+                println!("mode {h}: apply {:?}, restart {:?}, service {:?}", m.apply, m.restart, m.service);
             }
         }
         ApprovalCmd::Deny { id } => {
@@ -642,6 +746,7 @@ async fn run_approvals(
             let c = match class {
                 ApprovalClass::Apply => ap::Class::Apply,
                 ApprovalClass::Restart => ap::Class::Restart,
+                ApprovalClass::Service => ap::Class::Service,
             };
             let m = match mode {
                 ApprovalMode::Ask => ap::Mode::Ask,
@@ -1061,10 +1166,10 @@ async fn read_unit(c: &mut SocketClient, unit: &ControllableUnit) -> Result<Repl
 /// `service ...`: the reads print the daemon's rows; an action asks the host what it would accept first, prints the host's own
 /// sentence when it would not, and otherwise runs the job like every other command.
 async fn service(c: &mut SocketClient, json: bool, cmd: ServiceCmd) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    use std::io::{IsTerminal, Write};
-    if let Some((action, args)) = cmd.action() {
-        let unit = ControllableUnit::new(args.unit.clone())?;
-        if matches!(action, ServiceAction::Reload | ServiceAction::ResetFailed)
+    if let Some(call) = cmd.action() {
+        let (action, args) = (call.action, call);
+        let unit = ControllableUnit::new(args.unit.to_string())?;
+        if matches!(action, ServiceAction::Reload | ServiceAction::ResetFailed | ServiceAction::EnableNow | ServiceAction::DisableNow)
             && !overseer::has_feature(&daemon_status(c).await?, "services/2")
         {
             return Err(overseer::old_daemon("services/2").into());
@@ -1076,17 +1181,9 @@ async fn service(c: &mut SocketClient, json: bool, cmd: ServiceCmd) -> Result<Ex
             }
             if let Some(care) = overseer::service_care(&info, action) {
                 eprintln!("caution: {care}");
-                if !args.yes {
-                    if !std::io::stdin().is_terminal() {
-                        return Err(format!("{care} There is no terminal to ask on: run it again with --yes to go ahead.").into());
-                    }
-                    eprint!("Continue? [y/N] ");
-                    let _ = std::io::stderr().flush();
-                    let mut answer = String::new();
-                    std::io::stdin().read_line(&mut answer)?;
-                    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
-                        return Err("nothing was done".into());
-                    }
+                confirm(&care, args.yes)?;
+                if overseer::service_is_guarded_restart(&info, action) {
+                    eprintln!("note: if this connection drops, the restart carries on at the host and the safety timer still applies.");
                 }
             }
         }
@@ -1177,9 +1274,123 @@ async fn service(c: &mut SocketClient, json: bool, cmd: ServiceCmd) -> Result<Ex
                 _ => String::new(),
             });
         }
+        ServiceCmd::Override { cmd } => override_edit(c, json, cmd).await?,
+        ServiceCmd::Protect { cmd } => protect_rules(c, json, cmd).await?,
         _ => unreachable!("the actions were handled above"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Ask a person before a change that needs care: nothing happens without `--yes` or a yes at the prompt, and with no terminal
+/// to ask on it says so in one plain sentence. No phrase is typed anywhere.
+fn confirm(text: &str, yes: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{IsTerminal, Write};
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(format!("{text} There is no terminal to ask on: run it again with --yes to go ahead.").into());
+    }
+    eprint!("Continue? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+        return Err("nothing was done".into());
+    }
+    Ok(())
+}
+
+/// `service override set|remove`: what the host would accept first (its own sentence when not), then the shared confirmation.
+async fn override_edit(c: &mut SocketClient, json: bool, cmd: OverrideCmd) -> Result<(), Box<dyn std::error::Error>> {
+    use overseer_proto::services::{ActionKey, Params, confirmation, settings_words};
+    let (unit, key, yes) = match &cmd {
+        OverrideCmd::Set { unit, yes, .. } => (unit.clone(), ActionKey::OverrideSet, *yes),
+        OverrideCmd::Remove { unit, yes } => (unit.clone(), ActionKey::OverrideRemove, *yes),
+    };
+    let unit = ControllableUnit::new(unit)?;
+    // Mutations of this kind exist on every daemon; the guarded/critical rules are the host's own (services/3).
+    if let Reply::Unit { unit: info } = read_unit(c, &unit).await? {
+        if let Some(sentence) = overseer::action_refusal(&info, key, true) {
+            return Err(sentence.into());
+        }
+        if !info.editable && !info.edit_note.is_empty() {
+            return Err(info.edit_note.clone().into());
+        }
+    }
+    let op = match cmd {
+        OverrideCmd::Set { settings, .. } => {
+            let parsed = settings.iter().map(|t| overseer_proto::UnitSetting::parse(t)).collect::<Result<Vec<_>, _>>()?;
+            let op = Operation::SetOverride { unit: unit.clone(), settings: parsed.clone() };
+            op.check_limits()?;
+            let words: Vec<(String, String, String)> =
+                parsed.iter().map(|s| (s.section.name().to_string(), s.key.clone(), s.value.clone())).collect();
+            let text = confirmation("override_set", &Params::new().with("unit", unit.as_str()).with("settings", settings_words(&words)));
+            eprintln!("{text}");
+            confirm(&text, yes)?;
+            op
+        }
+        OverrideCmd::Remove { .. } => {
+            let text = confirmation("override_remove", &Params::new().with("unit", unit.as_str()));
+            eprintln!("{text}");
+            confirm(&text, yes)?;
+            Operation::RemoveOverride { unit: unit.clone() }
+        }
+    };
+    let reply = c.call(op).await?;
+    show(json, &reply, |r| match r {
+        Reply::Unit { unit: info } => overseer::printable(&overseer::unit_detail(info)),
+        _ => String::new(),
+    });
+    Ok(())
+}
+
+/// `service protect list|add|remove`: the owner's rules are part of the saved policy, edited with its revision check.
+async fn protect_rules(c: &mut SocketClient, json: bool, cmd: ProtectCmd) -> Result<(), Box<dyn std::error::Error>> {
+    use overseer_proto::{ProtectRule, ProtectionLevel};
+    if !overseer::has_feature(&daemon_status(c).await?, "services/3") {
+        return Err(overseer::old_daemon("services/3").into());
+    }
+    let Reply::Policy { revision, policy: mut p, hooks, problems } = c.call(Operation::GetPolicy {}).await? else {
+        return Err("unexpected reply".into());
+    };
+    let changed = match cmd {
+        ProtectCmd::List => {
+            show(json, &Reply::Policy { revision, policy: p.clone(), hooks, problems }, |r| match r {
+                Reply::Policy { policy: p, .. } => overseer::protect_rules(p),
+                _ => String::new(),
+            });
+            return Ok(());
+        }
+        ProtectCmd::Add { pattern, level, why } => {
+            let level = match level {
+                LevelArg::Blocked => ProtectionLevel::Blocked,
+                LevelArg::Guarded => ProtectionLevel::Guarded,
+                LevelArg::Warn => ProtectionLevel::Warn,
+            };
+            let rule = ProtectRule { pattern: pattern.clone(), level, why: why.unwrap_or_default() };
+            match p.services.protect.iter_mut().find(|r| r.pattern.eq_ignore_ascii_case(&pattern)) {
+                Some(existing) => *existing = rule,
+                None => p.services.protect.push(rule),
+            }
+            true
+        }
+        ProtectCmd::Remove { pattern } => {
+            let n = p.services.protect.len();
+            p.services.protect.retain(|r| !r.pattern.eq_ignore_ascii_case(&pattern));
+            if p.services.protect.len() == n {
+                return Err(format!("there is no protection rule for {pattern:?}").into());
+            }
+            true
+        }
+    };
+    debug_assert!(changed);
+    let reply = c.call(Operation::SetPolicy { expect_revision: revision, policy: p }).await?;
+    show(json, &reply, |r| match r {
+        Reply::Policy { policy: p, .. } => overseer::protect_rules(p),
+        _ => String::new(),
+    });
+    Ok(())
 }
 
 async fn journal_of(
