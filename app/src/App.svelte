@@ -10,6 +10,7 @@
   import CopySettingsDialog from './lib/CopySettingsDialog.svelte';
   import { copyDialog } from './lib/copydialog.svelte.ts';
   import FleetDashboard from './lib/FleetDashboard.svelte';
+  import NetTestPage from './lib/NetTestPage.svelte';
   import HostCard from './lib/HostCard.svelte';
   import HostDetail from './lib/HostDetail.svelte';
   import type { Fleet, Host, HostStatus } from './lib/types.ts';
@@ -19,7 +20,7 @@
   let busy = $state<Record<string, boolean>>({});
   let selected = $state<string | null>(null);
   /** What the main pane shows: the whole fleet, the account store, or one server. */
-  let mode = $state<'fleet' | 'accounts' | 'host'>('fleet');
+  let mode = $state<'fleet' | 'accounts' | 'nettest' | 'host'>('fleet');
   let bundleVersion = $state<string | null>(null);
   let bundleSignature = $state<string | null>(null);
   /** Bumped when accounts change, so pages that show them reload. */
@@ -183,6 +184,7 @@
         <div class="app-views" role="group" aria-label="Views">
           <button class="app-view" class:is-on={mode === 'fleet'} aria-pressed={mode === 'fleet'} onclick={() => (mode = 'fleet')}><span aria-hidden="true">▦</span> Fleet overview</button>
           <button class="app-view" class:is-on={mode === 'accounts'} aria-pressed={mode === 'accounts'} onclick={() => (mode = 'accounts')}><span aria-hidden="true">⚿</span> Accounts</button>
+          <button class="app-view" class:is-on={mode === 'nettest'} aria-pressed={mode === 'nettest'} onclick={() => (mode = 'nettest')}><span aria-hidden="true">⇄</span> Network tests</button>
         </div>
         {#each shown as host (host.id)}
           <HostCard {host} status={statuses[host.id]} busy={!!busy[host.id]} selected={mode === 'host' && host.id === selected} onselect={pickHost} />
@@ -202,6 +204,8 @@
           <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} onadd={() => (dialog = { kind: 'add' })} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
           <AccountsPage {hosts} onchanged={accountsChanged} />
+        {:else if mode === 'nettest'}
+          <NetTestPage {hosts} {statuses} {now} />
         {:else if current}
           {#key current.id}
             <HostDetail host={current} status={statuses[current.id]} busy={!!busy[current.id]} {now} onrefresh={() => refreshHost(current)} oninstall={() => (dialog = { kind: 'install', id: current.id })} onremoved={() => reload()} onchanged={() => reload(current.id)} initialTab={openTab} />

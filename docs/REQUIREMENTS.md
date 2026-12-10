@@ -19,7 +19,8 @@ to count as verified. **Nothing destructive (bulk update, restart, shutdown) has
 - `crates/` and `deploy/`: the daemon (`overseer-proto`, `overseer-exec`, `overseerd`) and the `overseer` CLI, with a
   static musl bundle and installer (account choice, sole-use uninstall; `deploy/tests/installer.sh`). Workspace tests, against a fake engine and a recording stand-in for `ssh`.
 - `app/`: the Linux desktop app: Fleet overview, Accounts, per-host Overview, Updates, Services, Network, Running,
-  Rules, Schedules (preview only), Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. One platform. Counted 2026-12-06: 191 frontend tests (run: all pass) and 99 backend test functions in `app/src-tauri/src` (8 of them `#[ignore]`, they need a real keyring or host; not re-run in that pass).
+  Rules, Schedules (preview only), Connection and Activity; device manager; bulk actions with a parallel runner, circuit breaker, wait-for-restart tracking, run history and per-server exclusion. One platform. Run 2026-12-10: 200 frontend tests and 127 backend test functions in `app/src-tauri/src` (116 pass; 11 are `#[ignore]`, they need a real keyring or host).
+- `app/` Network tests view (N1 to N3, 2026-12-10): connection, port and speed tests from this device to each server, a server-to-server reachability grid, and an `iperf3` speed test between two servers where it is already installed; see `docs/NET_TESTS.md`.
 - `spike/`: build proof for Linux, Android, Windows CLI, macOS CLI (not product features).
 - **Not built:** signed device commands and pairing, named waves and rings, saving or firing a schedule (only the preview exists, K5), phone notifications, other
   platforms' apps, and any run of the bulk or power actions on real hosts. (The engine's plan, verdict, update run, restart and reboot (E1 to E4), the MCP server and the approval modes are built, against fakes.)
@@ -214,4 +215,17 @@ so that we have a RUST ONLY version that performs these tasks better than update
 | M1 | The Bash `update-clean` 2.5.0 is tracked here, for the owner to run by hand from time to time; not part of the tool | `legacy/update-clean-bash/` (script, upstream README, `SHA256SUMS`) | **built** (copied byte for byte; the laptop still has 2.4.0 installed: deploying 2.5.0 to any host is the owner's call, Server_Manager rule 11) |
 | M2 | No Python in the tool or its test suite: the Python reference, its generators, `compare.py` and the Python fleet-policy test are removed; the behaviour they recorded is kept as frozen golden vectors and Rust tests | `crates/overseer-engine/tests/golden/` (README), `crates/overseer-engine/tests/fleet_policy.rs` (13 tests, ported), CI Python job removed | **built 2026-12-06**. A copy of the removed files is archived at `~/.local/share/server-overseer-archive/` and in git history. The privacy scan no longer calls Python (it uses `jq` when present). |
 | M3 | The Rust tool does every task better than `update-clean` did | `docs/UPDATE_CLEAN_PARITY.md`: gaps D1 run options, D2 read-only depth, D3 and D4, the schedule builder (K5/K6) | **in progress**: plan, verdict, update, restart and reboot are native (E1 to E4); D1 (run options) is built; what is still missing is the dashboard reaching snap and firmware detail, `last-run.json`, and schedules |
+
+## N. Network tests (added 2026-12-10, owner)
+
+Owner's words: "maybe we should add in the ability to speed test BETWEEN servers in our utility? so that we can check which
+services and communications are actually working properly, as well as speed test between the main app and each server as
+well." and, on the proposed three tiers, "yes, perform all 3."
+
+| # | Ask | Where | Status |
+|---|---|---|---|
+| N1 | Test between the main app and each server: reachability, delay, which ports answer and why not, and speed | `app/src-tauri/src/nettest/{tcp,speed}.rs`, `NetTestApp.svelte`, `docs/NET_TESTS.md` | **built, run on two real servers (2026-12-10)**: delay and ports per address (refused and dropped told apart, with a hint naming the address that works), Tailscale direct or relay, upload and download over SSH with a trend against the last run. Found and fixed one fault in its own first version (bursts of connects to port 22 trip OpenSSH's per-source penalty; see the doc) |
+| N2 | Check which services and communications work between servers | `nettest/matrix.rs`, `NetTestMatrix.svelte` | **built, run between two real servers (2026-12-10)**: from each chosen server a connect to every address and port of the others, as a grid with detail and hints; targets come only from the app's host list and are checked; connect only |
+| N3 | Speed test between servers | `nettest/iperf.rs`, `NetTestIperf.svelte` | **built, run once between two real servers (2026-12-10, over Tailscale)**: needs `iperf3` already installed on both (never installed here); a one-shot listener on the receiver after a confirmation; no firewall change, so a blocked port is reported not opened. One direction per run |
+| N4 | The same checks from the CLI, MCP and the daemon (an agent asking "can A reach B") | | **none**: the tests run from the app over SSH today; a daemon operation is a later slice |
 

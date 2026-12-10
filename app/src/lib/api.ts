@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import type { AgentRequest, ApprovalBook, ApprovalMode, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
+import type { AgentRequest, IperfReport, IperfRequest, NetAppReport, NetMatrixReport, NetRecord, ApprovalBook, ApprovalMode, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
 
 export function insideApp(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -68,6 +68,10 @@ export const probeScript = () => invoke<string>('probe_script');
 export const discoverServers = (knownExtra: string[]) => invoke<Discovery>('discover_servers', { knownExtra });
 export const connectionFindKey = (id: string) => invoke<SshKey | null>('connection_find_key', { id });
 export const webProbe = (id: string, targets: { addr: string; port: number }[]) => invoke<WebResult[]>('web_probe', { id, targets });
+export const nettestApp = (id: string, ports: number[], speed: boolean) => invoke<NetAppReport>('nettest_app', { id, ports, speed });
+export const nettestMatrix = (hosts: { id: string; ports: number[] }[]) => invoke<NetMatrixReport>('nettest_matrix', { request: { hosts } });
+export const nettestIperf = (request: IperfRequest) => invoke<IperfReport>('nettest_iperf', { request });
+export const nettestHistory = () => invoke<NetRecord[]>('nettest_history');
 export const localUser = () => invoke<string>('local_user');
 export const bundleInfo = () => invoke<BundleInfo>('bundle_info');
 

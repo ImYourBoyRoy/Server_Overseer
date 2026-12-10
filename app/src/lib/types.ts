@@ -899,3 +899,99 @@ export interface SchedulePreview {
   search: { examined: number; days: number; stop: string };
   content_hash: string | null;
 }
+
+// ---- network tests (see docs/NET_TESTS.md) ---------------------------------------------------------------------
+
+export type PortState = 'open' | 'refused' | 'dropped' | 'unreachable';
+
+export interface NetLatency {
+  sent: number;
+  received: number;
+  min_ms: number | null;
+  avg_ms: number | null;
+  max_ms: number | null;
+}
+
+export interface NetPortResult {
+  port: number;
+  state: PortState;
+  ms: number | null;
+  hint: string | null;
+}
+
+export interface NetPath {
+  kind: 'direct' | 'relay' | 'idle' | 'offline';
+  detail: string;
+}
+
+export interface NetThroughput {
+  down_mbps: number | null;
+  up_mbps: number | null;
+  down_bytes: number;
+  up_bytes: number;
+  down_cut: boolean;
+  up_cut: boolean;
+  error: string | null;
+}
+
+export interface NetAddressResult {
+  addr: string;
+  label: string;
+  latency: NetLatency;
+  ports: NetPortResult[];
+  path: NetPath | null;
+  throughput: NetThroughput | null;
+}
+
+export interface NetAppReport {
+  host: string;
+  ssh_port: number;
+  ran_at: number;
+  addresses: NetAddressResult[];
+}
+
+export interface NetMatrixCell {
+  target: string;
+  addr: string;
+  port: number;
+  state: PortState;
+  ms: number | null;
+  hint: string | null;
+}
+
+export interface NetMatrixRow {
+  source: string;
+  via: string | null;
+  error: string | null;
+  cells: NetMatrixCell[];
+}
+
+export interface NetMatrixReport {
+  rows: NetMatrixRow[];
+  ran_at: number;
+}
+
+export interface IperfRequest {
+  from: string;
+  to: string;
+  addr: string;
+  port: number;
+  seconds: number;
+}
+
+export interface IperfReport extends IperfRequest {
+  state: 'done' | 'unavailable' | 'failed';
+  sent_mbps: number | null;
+  received_mbps: number | null;
+  retransmits: number | null;
+  message: string;
+  hint: string | null;
+  ran_at: number;
+}
+
+export interface NetRecord {
+  kind: 'app' | 'matrix' | 'iperf';
+  key: string;
+  at: number;
+  data: unknown;
+}

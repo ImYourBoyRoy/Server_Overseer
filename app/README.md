@@ -87,6 +87,11 @@ for a password, and the UI can only probe ids that exist in the inventory.
   whether and how often the read-only status checks run. Changes to an inventory host are saved in the app
   (`~/.config/overseer/hosts.yaml`, `overrides:`) and win over the inventory; Server_Manager's file is never
   written. The exact status script can be read from the panel.
+- **Network tests (left bar, every server):** from this device to each server (delay, which ports answer and why a failed one
+  failed, direct or relayed Tailscale, optional upload/download speed over SSH, with the change since the last run), a
+  server-to-server connection grid, and an `iperf3` speed test between two servers where it is already installed (one-shot
+  listener after a confirmation; never installed or opened in a firewall by the app). One test at a time, all bounded; see
+  [`../docs/NET_TESTS.md`](../docs/NET_TESTS.md).
 - **Add server (device manager):** name, SSH user, up to 8 addresses, key; confirm the host-key fingerprint; a
   read-only connection check; then install the daemon over SSH. Servers added here live in
   `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. The sudo password is typed

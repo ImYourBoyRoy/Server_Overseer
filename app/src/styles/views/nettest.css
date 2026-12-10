@@ -1,0 +1,95 @@
+/* NetTestPage, NetTestApp, NetTestMatrix, NetTestIperf: styles (class prefix `nt-`). */
+.nt-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.nt-title {
+  margin: 0 0 0.25rem;
+  font-size: var(--fs-lg);
+}
+.nt-intro p {
+  margin: 0;
+}
+.nt-host {
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border);
+}
+.nt-host:first-of-type {
+  border-top: 0;
+}
+.nt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.nt-name {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.nt-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.4rem;
+}
+.nt-tbl {
+  margin-top: 0.4rem;
+}
+.nt-ports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  border-bottom: 0;
+}
+.nt-path {
+  margin-top: 0.2rem;
+}
+.nt-hint {
+  margin: 0.25rem 0;
+  padding: 0.3rem 0.5rem;
+  border-left: 3px solid var(--restart);
+  background: var(--surface-2);
+}
+.nt-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.4rem 0;
+}
+.nt-chip input {
+  margin-right: 0.3rem;
+}
+.nt-chip-on {
+  border-color: var(--updates);
+}
+.nt-scroll {
+  overflow-x: auto;
+}
+.nt-grid th[scope='row'] {
+  white-space: nowrap;
+}
+.nt-cell {
+  cursor: pointer;
+  border: 1px solid transparent;
+  font: inherit;
+}
+.nt-cell-on {
+  border-color: var(--tone);
+}
+.nt-detail {
+  margin-top: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+.nt-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.6rem;
+  margin: 0.5rem 0;
+}
+.nt-form .field {
+  min-width: 8rem;
+}

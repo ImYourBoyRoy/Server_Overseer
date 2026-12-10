@@ -36,6 +36,7 @@
 @import './views/fleet.css';
 @import './views/fleet-overview.css';
 @import './views/host.css';
+@import './views/nettest.css';
 @import './views/overview.css';
 @import './views/ports.css';
 @import './views/rules.css';

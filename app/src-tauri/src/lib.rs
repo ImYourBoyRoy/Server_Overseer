@@ -8,6 +8,7 @@ mod discover;
 mod hostkey;
 mod installer;
 mod inventory;
+mod nettest;
 mod probe;
 mod registry;
 mod rules;
@@ -437,6 +438,31 @@ async fn web_probe(id: String, targets: Vec<web::WebTarget>) -> Result<Vec<web::
     Ok(web::probe_all(targets).await)
 }
 
+/// Network tests. Each runs one at a time and is bounded; see `docs/NET_TESTS.md`.
+/// This device to one server: latency, which ports answer (and why not), and the SSH throughput when asked.
+#[tauri::command]
+async fn nettest_app(id: String, ports: Vec<u16>, speed: bool) -> Result<nettest::AppReport, String> {
+    nettest::app_test(&id, &ports, speed).await
+}
+
+/// Server to server: a reachability matrix between the chosen servers (connect only).
+#[tauri::command]
+async fn nettest_matrix(request: nettest::MatrixRequest) -> Result<nettest::MatrixReport, String> {
+    nettest::matrix(request).await
+}
+
+/// Server to server speed with `iperf3`, where it is already installed. Opens a one-shot listener on the receiver.
+#[tauri::command]
+async fn nettest_iperf(request: nettest::IperfRequest) -> Result<nettest::IperfReport, String> {
+    nettest::iperf(request).await
+}
+
+/// The last results of the network tests, oldest first.
+#[tauri::command]
+fn nettest_history() -> Result<Vec<nettest::Record>, String> {
+    nettest::history()
+}
+
 /// Every host's saved busy rules (hosts with none use the defaults the window shows).
 #[tauri::command]
 fn rules_all() -> Result<std::collections::BTreeMap<String, rules::Rules>, String> {
@@ -512,6 +538,10 @@ pub fn run() {
             local_user,
             connection_find_key,
             web_probe,
+            nettest_app,
+            nettest_matrix,
+            nettest_iperf,
+            nettest_history,
             unit_cat,
             schedule_preview_local,
             rules_all,

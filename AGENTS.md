@@ -22,7 +22,7 @@ signed device commands, rings, other platforms. What exists:
 - `docs/rollouts/`: where private, git-ignored records of real-host runs go (only its README is tracked).
 - `crates/`: the daemon workspace (`overseer-proto` typed operations, `overseer-schedule` the pure schedule calendar maths and `jiff` time zones (no clock, no I/O; only `zone_jiff.rs` names `jiff`), `overseer-exec` root executor, `overseerd`
   unprivileged daemon, `overseer` CLI and SSH bridge) and `deploy/` (static bundle, installer, units).
-- `app/`: the desktop app, Tauri 2 + Svelte 5. Its status probe is one fixed script over `ssh` with strict
+- `app/`: the desktop app, Tauri 2 + Svelte 5 (includes a Network tests view: connection, port and speed checks and a server-to-server grid, `docs/NET_TESTS.md`). Its status probe is one fixed script over `ssh` with strict
   host-key checking; a test forbids mutating commands in it. Anything that changes a machine goes through the
   daemon's typed `Operation` set (or the installer over SSH), never through the probe.
 - `spike/`: the throwaway build test behind `docs/BUILD.md`.
