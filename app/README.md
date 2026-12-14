@@ -22,7 +22,7 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
   answers again with a new boot time and its after-restart tasks have finished. A run stays on the page (even when
   you open a server) until dismissed, and every run is kept under **Past runs** (newest 200). A desktop notification
   says when a run ends (a switch under Past runs turns it off). "Leave out" removes a
-  server from bulk actions without removing it; "Back up app settings" copies the settings files (not passwords).
+  server from bulk actions without removing it; "Back up app settings" copies the settings files and the app's database (not passwords).
   The bulk actions have only been tested against fakes and a mock host, not on real hosts.
 - **Update settings and copying them:** the Updates tab's card keeps a device's upgrade mode, cache cleaning, the steps that run
   and its locked applications (held at the installed version) in a marked block of its policy file. **Copy to...** on the card, or
@@ -53,6 +53,12 @@ status of every feature in [`../docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md).
   Linux), never in a file, log or argument, and are never returned to the window. One account can serve every
   server or be assigned per server, for SSH user name and/or sudo. SSH sign-in itself stays key-based.
   Account metadata (no passwords) is in `~/.config/overseer/accounts.json` (mode 0600).
+- **Local database and change history:** run history, network test results, disk/memory/load trends and an observed copy
+  of each server's rules, update settings, daemon facts and system summary are kept in one private SQLite file,
+  `~/.config/overseer/overseer.db` (0600). Each server has a **Changes** tab (what changed, in plain words, with the risky
+  ones marked; "Undo this change" or "Put this version back" for rules and update settings, through the daemon with the
+  revision it expects). The fleet page shows **Changed this week**, and the Accounts page shows what is kept, where and
+  how large, with a Clear per kind and "forget one server". The server stays the authority; see `docs/DESIGN.md` section 7.
 
 ## What it does
 

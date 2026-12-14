@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-/// The newest runs kept, and the most one run may take on disk.
-pub const MAX_RUNS: usize = 200;
+/// The most one run may take.
 const MAX_RUN_BYTES: usize = 96 * 1024;
 const MAX_BACKUPS: usize = 10;
 
@@ -24,32 +23,11 @@ fn ensure_dir() -> Result<PathBuf, String> {
     Ok(d)
 }
 
-fn write_private(target: &std::path::Path, text: &str) -> Result<(), String> {
-    let tmp = target.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, target).map_err(|e| e.to_string())
-}
-
 // ---- history ------------------------------------------------------------------------------------------------
-
-fn history_path() -> PathBuf {
-    dir().join("history.json")
-}
-
-fn read_history() -> Result<Vec<Value>, String> {
-    match std::fs::read_to_string(history_path()) {
-        Ok(t) => {
-            let runs: Vec<Value> = serde_json::from_str(&t).map_err(|e| format!("history.json could not be read: {e}"))?;
-            Ok(runs.into_iter().filter(valid_run).collect())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.to_string()),
-    }
-}
+// Kept in the app's database (`store`), newest `MAX_RUNS`; `history.json` from older versions is imported once.
 
 /// A run is an object with an id, a kind and a start time. The window owns the rest of its shape.
-fn valid_run(v: &Value) -> bool {
+pub(crate) fn valid_run(v: &Value) -> bool {
     v.get("id").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s.len() <= 64)
         && v.get("kind").and_then(Value::as_str).is_some()
         && v.get("started").and_then(Value::as_u64).is_some()
@@ -59,7 +37,7 @@ fn valid_run(v: &Value) -> bool {
 /// Newest first. A run still marked `running` that was saved before this launch cannot still be running (the
 /// window that tracked it is gone), so it is reported as `interrupted`; the machines it touched were not.
 pub fn history_load() -> Result<Vec<Value>, String> {
-    let mut runs = read_history()?;
+    let mut runs: Vec<Value> = crate::store::with(|db| db.runs())?.into_iter().filter(valid_run).collect();
     for r in runs.iter_mut() {
         if r.get("state").and_then(Value::as_str) == Some("running") {
             r["state"] = Value::String("interrupted".into());
@@ -73,7 +51,6 @@ pub fn history_load() -> Result<Vec<Value>, String> {
             }
         }
     }
-    runs.sort_by_key(|r| std::cmp::Reverse(r.get("started").and_then(Value::as_u64).unwrap_or(0)));
     Ok(runs)
 }
 
@@ -82,24 +59,11 @@ pub fn history_save(run: Value) -> Result<(), String> {
     if !valid_run(&run) {
         return Err("that run record is not valid".into());
     }
-    let id = run["id"].as_str().unwrap_or_default().to_string();
-    let mut runs = read_history()?;
-    match runs.iter().position(|r| r["id"].as_str() == Some(id.as_str())) {
-        Some(i) => runs[i] = run,
-        None => runs.push(run),
-    }
-    runs.sort_by_key(|r| std::cmp::Reverse(r.get("started").and_then(Value::as_u64).unwrap_or(0)));
-    runs.truncate(MAX_RUNS);
-    ensure_dir()?;
-    write_private(&history_path(), &serde_json::to_string(&runs).map_err(|e| e.to_string())?)
+    crate::store::with(|db| db.put_run(&run))
 }
 
 pub fn history_clear() -> Result<(), String> {
-    match std::fs::remove_file(history_path()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+    crate::store::with(|db| db.clear("runs"))
 }
 
 // ---- preferences --------------------------------------------------------------------------------------------
@@ -126,33 +90,28 @@ pub struct Prefs {
     pub limits: BTreeMap<String, Limits>,
 }
 
-fn prefs_path() -> PathBuf {
-    dir().join("bulk.json")
+/// The kinds of bulk run that have saved limits.
+const KINDS: &[&str] = &["daemon", "updates", "reboot", "shutdown", "settings", "service"];
+
+/// Keep only what is in range: a hand-edited or older value outside it is ignored, not trusted.
+fn sanitise(mut p: Prefs) -> Prefs {
+    p.excluded.retain(|id| !id.is_empty() && id.len() <= 64);
+    p.excluded.sort();
+    p.excluded.dedup();
+    p.limits.retain(|k, l| KINDS.contains(&k.as_str()) && (1..=8).contains(&l.max_parallel) && l.stop_after <= 50 && l.canary <= 3);
+    p
 }
 
 pub fn prefs_load() -> Result<Prefs, String> {
-    match std::fs::read_to_string(prefs_path()) {
-        Ok(t) => {
-            let mut p: Prefs = serde_json::from_str(&t).map_err(|e| format!("bulk.json could not be read: {e}"))?;
-            p.excluded.retain(|id| id.len() <= 64);
-            p.excluded.sort();
-            p.excluded.dedup();
-            p.limits.retain(|k, l| {
-                matches!(k.as_str(), "daemon" | "updates" | "reboot" | "shutdown" | "settings")
-                    && (1..=8).contains(&l.max_parallel)
-                    && l.stop_after <= 50
-                    && l.canary <= 3
-            });
-            Ok(p)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Prefs::default()),
-        Err(e) => Err(e.to_string()),
+    match crate::store::with(|db| db.pref("bulk"))? {
+        Some(v) => Ok(sanitise(serde_json::from_value(v).unwrap_or_default())),
+        None => Ok(Prefs::default()),
     }
 }
 
 fn prefs_write(p: &Prefs) -> Result<(), String> {
-    ensure_dir()?;
-    write_private(&prefs_path(), &serde_json::to_string_pretty(p).map_err(|e| e.to_string())?)
+    let v = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    crate::store::with(|db| db.set_pref("bulk", &v))
 }
 
 pub fn set_excluded(id: &str, excluded: bool) -> Result<Prefs, String> {
@@ -170,7 +129,7 @@ pub fn set_excluded(id: &str, excluded: bool) -> Result<Prefs, String> {
 }
 
 pub fn set_limits(kind: &str, limits: Limits) -> Result<Prefs, String> {
-    if !matches!(kind, "daemon" | "updates" | "reboot" | "shutdown" | "settings") {
+    if !KINDS.contains(&kind) {
         return Err("unknown kind of run".into());
     }
     if !(1..=8).contains(&limits.max_parallel) || limits.stop_after > 50 || limits.canary > 3 {
@@ -184,7 +143,7 @@ pub fn set_limits(kind: &str, limits: Limits) -> Result<Prefs, String> {
 
 // ---- backup -------------------------------------------------------------------------------------------------
 
-const BACKUP_FILES: &[&str] = &["hosts.yaml", "rules.yaml", "accounts.json", "bulk.json", "history.json"];
+const BACKUP_FILES: &[&str] = &["hosts.yaml", "rules.yaml", "accounts.json"];
 
 /// Copy the app's own settings into `backups/backup-<unix seconds>/` (private, newest ten kept) and return where.
 /// Passwords are not in these files; they are in the system keyring and are not backed up.
@@ -193,7 +152,13 @@ pub fn backup() -> Result<String, String> {
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let target = root.join(format!("backup-{secs}"));
+    // Two backups in the same second get their own folders (the database copy never overwrites a file).
+    let mut target = root.join(format!("backup-{secs}"));
+    let mut n = 1;
+    while target.exists() {
+        n += 1;
+        target = root.join(format!("backup-{secs}-{n}"));
+    }
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let mut copied = 0;
@@ -205,6 +170,11 @@ pub fn backup() -> Result<String, String> {
             std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
             copied += 1;
         }
+    }
+    // The database (runs, preferences, trends, network results, configuration versions), as one consistent copy.
+    if crate::store::default_path().is_file() {
+        crate::store::with(|db| db.backup_to(&target.join(crate::store::FILE_NAME)))?;
+        copied += 1;
     }
     if copied == 0 {
         let _ = std::fs::remove_dir(&target);
@@ -226,6 +196,7 @@ pub fn backup() -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::registry::tests::with_config;
+    use crate::store::MAX_RUNS;
     use serde_json::json;
 
     fn run(id: &str, started: u64, state: &str) -> Value {
@@ -242,7 +213,7 @@ mod tests {
             let got = history_load().unwrap();
             assert_eq!(got.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "a"]);
             assert_eq!(got[1]["state"], "failed");
-            assert_eq!(std::fs::metadata(dir.join("history.json")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(dir.join(crate::store::FILE_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
             for i in 0..(MAX_RUNS as u64 + 5) {
                 history_save(run(&format!("r{i}"), 100 + i, "done")).unwrap();
             }
@@ -291,8 +262,9 @@ mod tests {
             // Copying update settings is a kind of run of its own, with its own saved limits.
             set_limits("settings", Limits { max_parallel: 4, stop_after: 2, canary: 1 }).unwrap();
             assert_eq!(prefs_load().unwrap().limits["settings"], Limits { max_parallel: 4, stop_after: 2, canary: 1 });
-            assert_eq!(std::fs::metadata(dir.join("bulk.json")).unwrap().permissions().mode() & 0o777, 0o600);
-            std::fs::write(dir.join("bulk.json"), r#"{"excluded":["a","a"],"limits":{"reboot":{"max_parallel":99,"stop_after":1},"updates":{"max_parallel":2,"stop_after":0}}}"#).unwrap();
+            let _ = dir;
+            let raw: Value = serde_json::from_str(r#"{"excluded":["a","a"],"limits":{"reboot":{"max_parallel":99,"stop_after":1},"updates":{"max_parallel":2,"stop_after":0}}}"#).unwrap();
+            crate::store::with(|db| db.set_pref("bulk", &raw)).unwrap();
             let p = prefs_load().unwrap();
             assert_eq!(p.excluded, ["a"]);
             assert!(!p.limits.contains_key("reboot"), "a hand-edited out-of-range limit is ignored");
@@ -320,9 +292,11 @@ mod tests {
             std::fs::write(dir.join("rules.yaml"), "hosts: {}\n").unwrap();
             set_excluded("a", true).unwrap();
             let target = std::path::PathBuf::from(backup().unwrap());
-            assert!(target.join("rules.yaml").is_file() && target.join("bulk.json").is_file());
+            assert!(target.join("rules.yaml").is_file() && target.join(crate::store::FILE_NAME).is_file());
             assert!(!target.join("accounts.json").exists());
-            assert_eq!(std::fs::metadata(target.join("bulk.json")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(target.join(crate::store::FILE_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+            let copy = crate::store::Store::open(&target.join(crate::store::FILE_NAME)).unwrap();
+            assert!(copy.pref("bulk").unwrap().is_some(), "the copy is a working database");
             for i in 0..12 {
                 let d = dir.join("backups").join(format!("backup-{}", 1000 + i));
                 std::fs::create_dir_all(&d).unwrap();

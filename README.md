@@ -59,6 +59,9 @@ cd app && pnpm install && cargo tauri build --no-bundle
 ```
 
 Add servers in the app; hosts from a Server_Manager inventory are picked up when one is present. See [app/README.md](app/README.md).
+The app keeps its history and an observed copy of each server's configuration in one private SQLite file
+(`~/.config/overseer/overseer.db`), shows what changed on each server, and can undo a rules or update-settings change
+through the daemon.
 
 ## Before you commit or publish
 

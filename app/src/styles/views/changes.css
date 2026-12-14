@@ -1,0 +1,169 @@
+/* ChangesTab.svelte (`chg-`): a server's change timeline. RecentChanges.svelte (`rchg-`): the fleet's latest changes.
+   StoragePanel.svelte (`store-`): what this computer keeps. Colors come from tokens and tones only. */
+.chg-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: 64rem;
+}
+.chg-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
+  align-items: flex-end;
+  justify-content: space-between;
+}
+.chg-h {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.chg-p {
+  margin: var(--sp-1) 0 0;
+}
+.chg-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.chg-empty {
+  margin: 0;
+}
+.chg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.chg-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.chg-notable {
+  border-left: 3px solid var(--restart);
+}
+.chg-row {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: baseline;
+  min-width: 0;
+}
+.chg-sum {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: var(--fw-medium);
+}
+.chg-when {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.chg-more {
+  align-self: flex-start;
+  font-size: var(--fs-sm);
+}
+.chg-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-md);
+}
+.chg-line {
+  display: flex;
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
+.chg-mark {
+  flex: none;
+  width: 1ch;
+  font-family: var(--mono);
+  font-weight: var(--fw-bold);
+  color: var(--muted);
+}
+.chg-add .chg-mark {
+  color: var(--ok);
+}
+.chg-remove .chg-mark {
+  color: var(--down);
+}
+.chg-flag {
+  font-weight: var(--fw-medium);
+}
+.chg-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* the fleet's latest changes */
+.rchg-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.rchg-head {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: baseline;
+  justify-content: space-between;
+}
+.rchg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rchg-item {
+  display: grid;
+  grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr) auto;
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--border);
+}
+.rchg-item:first-child {
+  border-top: 0;
+}
+.rchg-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rchg-flag {
+  font-weight: var(--fw-medium);
+}
+@container (max-width: 34rem) {
+  .rchg-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rchg-text {
+    grid-column: 1 / -1;
+  }
+}
+
+/* what this computer keeps */
+.store-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.store-path {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.store-tbl td:last-child {
+  text-align: right;
+}
+.store-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}

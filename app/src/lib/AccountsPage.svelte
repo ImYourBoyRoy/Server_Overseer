@@ -1,4 +1,5 @@
 <script lang="ts">
+  import StoragePanel from './StoragePanel.svelte';
   import { onMount } from 'svelte';
   import { accountAssign, accountDelete, accountSave, accountsBook, sudoCheck } from './api.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -231,6 +232,8 @@
       </div>
     {/if}
   </section>
+
+  <StoragePanel {hosts} />
 </div>
 
 {#if draft}

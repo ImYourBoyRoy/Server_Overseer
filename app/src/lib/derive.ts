@@ -239,7 +239,7 @@ export function autoUpdateState<T extends { unit: string; active: string; enable
 
 // ---- what needs attention (the Overview and the tab badges both read this) ---------------------------
 
-export type TabId = 'overview' | 'updates' | 'services' | 'network' | 'running' | 'rules' | 'schedules' | 'connection' | 'activity';
+export type TabId = 'overview' | 'updates' | 'services' | 'network' | 'running' | 'rules' | 'schedules' | 'changes' | 'connection' | 'activity';
 
 export interface AttentionInput {
   /** `undefined` while the first check is still running. */

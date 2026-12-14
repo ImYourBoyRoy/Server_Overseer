@@ -584,7 +584,7 @@ its **first fire** (5.5).
 override when the difference lies only in overridable fields (the dialog computes the override and shows it). Anything
 else is *keep local* until the person edits the template.
 
-**Rollback.** Every push is recorded in the app's run history (`history.json`, bounded 200) with, per host, the
+**Rollback.** Every push is recorded in the app's run history (in the app's database, bounded 200) with, per host, the
 revision before and after. "Undo this push" calls `ScheduleRollback{to_revision = before, expect_revision = after}`
 per host: if the host moved on since, the revision check fails and that host is reported, not overwritten. For a host
 that had no schedule before, undo is `ScheduleRemove`. A removed template does not touch hosts: its schedules become

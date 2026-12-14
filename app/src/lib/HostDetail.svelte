@@ -17,6 +17,7 @@
   import SudoDialog from './SudoDialog.svelte';
   import Tabs from './Tabs.svelte';
   import UpdatesTab from './UpdatesTab.svelte';
+  import ChangesTab from './ChangesTab.svelte';
   import type { BusyRules, Host, HostStatus, TabDef } from './types.ts';
 
   // The app creates one of these per selected host (keyed by host id), so state here starts fresh per host.
@@ -127,6 +128,8 @@
       if (!host.local) list.push({ id: 'rules', label: 'Rules', badge: view.policy?.problems.length ? '!' : view.policy ? String(view.policy.policy.before_reboot.length + view.policy.policy.after_reboot.length || '') : undefined, tone: view.policy?.problems.length ? 'down' : 'muted' });
       list.push({ id: 'schedules', label: 'Schedules', badge: 'preview', tone: 'muted' });
     }
+    // The change history is kept on this computer, so it is there even while the server cannot be reached.
+    list.push({ id: 'changes', label: 'Changes', tone: 'muted' });
     if (!host.local) list.push({ id: 'connection', label: 'Connection', badge: status && !status.ok ? '!' : undefined, tone: 'down' });
     if (managed) list.push({ id: 'activity', label: 'Activity', badge: view.status?.running ? 'running' : undefined, tone: 'info' });
     return list;
@@ -216,6 +219,8 @@
       <RulesTab {host} {status} {view} localRules={rules} localSaved={rulesSaved} onlocalsaved={(r, saved) => { rules = r; rulesSaved = saved; }} {oninstall} />
     {:else if current === 'schedules' && status?.ok}
       <SchedulesTab {host} {view} />
+    {:else if current === 'changes'}
+      <ChangesTab {host} {view} {now} />
     {:else if current === 'connection'}
       <ConnectionPanel {host} {status} {now} {onchanged} onremove={host.removable ? () => (removeOpen = true) : undefined} />
     {:else if current === 'activity'}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecentChanges from './RecentChanges.svelte';
   import { onMount } from 'svelte';
   import { accountsBook, rulesAll } from './api.ts';
   import { agents } from './agents.svelte.ts';
@@ -344,6 +345,7 @@
   <RunPanel part="active" onselect={(id) => onselect(id)} onretry={retry} onundo={(r) => copyDialog.undo(r)} />
 
   <AgentsPanel {hosts} {now} onselect={(id) => onselect(id)} />
+  <RecentChanges {hosts} {now} {onselect} />
 
   <div class="fleet-pick" role="group" aria-label="Select servers to act on together">
     <span class="muted small">Select</span>

@@ -15,6 +15,7 @@ mod rules;
 mod schedule;
 mod signing;
 mod ssh;
+mod store;
 mod unit;
 mod web;
 
@@ -181,14 +182,73 @@ fn list_hosts() -> Fleet {
 async fn probe_host(id: String) -> Result<HostStatus, String> {
     let fleet = inventory::load();
     let host = fleet.hosts.into_iter().find(|h| h.id == id).ok_or_else(|| format!("unknown host {id:?}"))?;
-    Ok(probe::probe_host(&host).await)
+    let status = probe::probe_host(&host).await;
+    store::observe::probe(&host.id, &status);
+    Ok(status)
 }
 
 /// Send one typed operation to a host's Overseer daemon. `op` is validated as an `Operation` on arrival, and
 /// `id` must be an inventory host, so the UI cannot send a command string or reach an unlisted address.
 #[tauri::command]
 async fn daemon_call(state: tauri::State<'_, Daemons>, id: String, op: Operation) -> Result<Reply, CallFailure> {
-    state.call(&id, op).await
+    let reply = state.call(&id, op).await?;
+    store::observe::reply(&id, &reply);
+    Ok(reply)
+}
+
+// ---- the app's database: what this computer has seen of each server, and control over what it keeps ----------
+
+/// Where the database is, how large, and how much of each kind it holds.
+#[tauri::command]
+fn store_info() -> Result<store::Info, String> {
+    store::with(|db| db.info())
+}
+
+/// Empty one kind of stored history: `runs`, `nettests`, `samples` or `versions`.
+#[tauri::command]
+fn store_clear(category: String) -> Result<store::Info, String> {
+    store::with(|db| {
+        db.clear(&category)?;
+        db.info()
+    })
+}
+
+/// Forget one server's trend and configuration versions (nothing on the server changes).
+#[tauri::command]
+fn store_forget_host(id: String) -> Result<store::Info, String> {
+    store::with(|db| {
+        db.forget_host(&id)?;
+        db.info()
+    })
+}
+
+/// One server's configuration versions as this app saw them, newest first, each with the one before it.
+#[tauri::command]
+fn config_versions(id: String, kind: Option<String>, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
+    if let Some(k) = &kind
+        && !store::KINDS.contains(&k.as_str())
+    {
+        return Err(format!("unknown kind of configuration {k:?}"));
+    }
+    store::with(|db| db.versions(&id, kind.as_deref(), limit.unwrap_or(50) as usize))
+}
+
+/// What changed on any server since `since` (epoch seconds), newest first.
+#[tauri::command]
+fn fleet_changes(since: i64, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
+    store::with(|db| db.changes_since(since, limit.unwrap_or(100) as usize))
+}
+
+/// A server's disk, memory and load trend, oldest first.
+#[tauri::command]
+fn trend_samples(id: String, limit: Option<u32>) -> Result<Vec<store::Sample>, String> {
+    store::with(|db| db.samples(&id, limit.unwrap_or(300) as usize))
+}
+
+/// Bring in trend samples the window kept in its own storage before the database existed.
+#[tauri::command]
+fn trend_import(id: String, samples: Vec<store::Sample>) -> Result<usize, String> {
+    store::with(|db| db.import_samples(&id, &samples))
 }
 
 /// Which of these units the executor will refuse to control (blocked or guarded) or wants a warning for (warn). It is the
@@ -512,6 +572,13 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Daemons::default())
         .invoke_handler(tauri::generate_handler![
+            store_info,
+            store_clear,
+            store_forget_host,
+            config_versions,
+            fleet_changes,
+            trend_samples,
+            trend_import,
             list_hosts,
             approvals_get,
             approval_decide,

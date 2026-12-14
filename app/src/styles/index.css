@@ -32,6 +32,7 @@
 @import './views/accounts.css';
 @import './views/activity-log.css';
 @import './views/activity-tab.css';
+@import './views/changes.css';
 @import './views/connection.css';
 @import './views/fleet.css';
 @import './views/fleet-overview.css';

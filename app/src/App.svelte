@@ -4,7 +4,7 @@
   import { ago, levelOf, summarize } from './lib/derive.ts';
   import type { Level, TabId } from './lib/derive.ts';
   import { agents } from './lib/agents.svelte.ts';
-  import { recordSample } from './lib/trends.ts';
+  import { importWindowTrends } from './lib/localdata.ts';
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import CopySettingsDialog from './lib/CopySettingsDialog.svelte';
@@ -66,7 +66,6 @@
     busy[host.id] = true;
     try {
       statuses[host.id] = await probeHost(host.id);
-      recordSample(host.id, statuses[host.id]);
     } catch (e) {
       statuses[host.id] = failed(host.id, String(e));
     } finally {
@@ -124,6 +123,7 @@
 
   onMount(() => {
     agents.start();
+    void importWindowTrends();
     const timer = setInterval(() => {
       now = Date.now();
       refreshDue();

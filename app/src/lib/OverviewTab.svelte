@@ -2,7 +2,8 @@
   import BusyCard from './BusyCard.svelte';
   import AccountDialog from './AccountDialog.svelte';
   import Spark from './Spark.svelte';
-  import { changeNote, readSamples } from './trends.ts';
+  import { changeNote, loadSamples } from './trends.ts';
+  import type { Sample } from './trends.ts';
   import { accountText, ago, bytesText, errorHint, fullestDisk, gaugeTone, percent, thermalRows, upFor } from './derive.ts';
   import type { BusyReport } from './derive.ts';
   import type { HostDaemon } from './daemon.svelte.ts';
@@ -43,7 +44,19 @@
   const tasks = $derived(items.filter((i) => !i.quiet));
   const notes = $derived(items.filter((i) => i.quiet));
 
-  const samples = $derived((void status?.checked_at, readSamples(host.id)));
+  // Read again after each probe (the backend records the sample as it probes).
+  let samples = $state<Sample[]>([]);
+  $effect(() => {
+    const id = host.id;
+    void status?.checked_at;
+    let live = true;
+    void loadSamples(id).then((s) => {
+      if (live) samples = s;
+    });
+    return () => {
+      live = false;
+    };
+  });
   const trend = (k: 'disk' | 'mem' | 'load') => changeNote(samples, k, now / 1000);
   const disks = $derived(status?.disks ?? []);
   const rootOnly = $derived(disks.length === 0 ? percent(facts?.root_used) : null);

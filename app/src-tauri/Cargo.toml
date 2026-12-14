@@ -26,6 +26,7 @@ overseer-proto = { path = "../../crates/overseer-proto" }
 overseer-schedule = { path = "../../crates/overseer-schedule" }
 tokio = { version = "1.54", features = ["process", "time", "net", "io-util", "rt", "macros", "sync"] }
 tauri-plugin-notification = "2.8.1"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

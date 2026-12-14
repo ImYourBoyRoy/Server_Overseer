@@ -193,6 +193,30 @@ able to reboot a host that is set to `ask`. Tool results mark such text as data.
 - Apps store host lists and preferences locally; secrets are never in config (Server_Manager
   `docs/SECRETS.md`).
 
+### The app's local database (built 2026-12-14)
+
+The desktop app keeps what it sees and does in **one SQLite file**, `~/.config/overseer/overseer.db` (mode 0600 in a 0700
+folder; `rusqlite` with bundled SQLite, WAL, schema version in `user_version`, a newer schema is refused rather than
+guessed at). It replaced the separate JSON files and the window's own storage; those are imported once and renamed
+`*.imported`, never deleted.
+
+- **What it holds:** bulk run history (newest 200) and run preferences; network test results (newest 1,000, 64 KiB each);
+  disk, memory and load samples (one per server at most every ten minutes, 30 days); and **observed copies** of each
+  server's configuration: its rules (`GetPolicy`), update settings (`GetUpdateSettings`), daemon facts (`Status`) and a
+  stable system summary from the probe (OS, kernel, cores, memory, unit-file states, listening ports without PIDs,
+  containers, VMs, disks). A new copy is stored only when the content differs from the newest one; otherwise only its
+  "last seen" time moves. At most 100 copies per server and kind, 256 KiB each.
+- **The server stays the authority.** The local copies are a record of what was observed, used for the change timeline,
+  the fleet's "Changed this week" card and for undo. Nothing is pushed from them on its own: putting an older rules or
+  update-settings copy back goes through the daemon's typed `SetPolicy` / `SetUpdateSettings` with the revision the app
+  last read, so a change made on the server since is refused (`stale`) and read again, never overwritten. The daemon facts
+  and the system summary are observations and cannot be "put back".
+- **Storage control:** the Accounts page shows the file's path, size and counts; each kind of history can be cleared, and
+  one server's trend and change history forgotten. Preferences are never cleared from there. "Back up app settings"
+  copies the database with `VACUUM INTO` (a consistent copy while the app runs) beside the settings files.
+- **Not stored:** passwords, keys, tokens, raw command output, process IDs, or anything the window sends that the
+  backend does not validate (host ids are `[A-Za-z0-9._-]`, 1 to 64 characters).
+
 ## 8. Staged execution, emergency stop, rollback
 
 - **Per host:** the 3.x stage machine (repair, preview, apply, clean, snaps, firmware, health, audit,

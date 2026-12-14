@@ -1,9 +1,10 @@
-// A small memory of how each server's disk, memory and load have been moving, kept in the window's own storage
-// (never required: if storage is blocked the trends are simply absent). One sample at most every ten minutes, the
-// newest 300 per server, so a week or two of history costs a few kilobytes.
+// How each server's disk, memory and load have been moving. The backend keeps the samples in the app's database (one
+// at most every ten minutes, 30 days per server); the window shows the newest 300. Never required: without them the
+// trends are simply absent.
 
 import { fullestDisk } from './derive.ts';
 import type { HostStatus } from './types.ts';
+import { trendSamples } from './localdata.ts';
 
 export interface Sample {
   /** Epoch seconds. */
@@ -55,26 +56,12 @@ export function changeNote(list: Sample[], key: 'disk' | 'mem' | 'load', nowSec:
   return `${d > 0 ? 'up' : 'down'} ${Math.abs(d)} point${Math.abs(d) === 1 ? '' : 's'} over ${since}`;
 }
 
-const key = (host: string) => `overseer.trend.${host}`;
-
-export function readSamples(host: string): Sample[] {
+/** A server's trend from the app's database (the backend records one sample per probe, at most every ten minutes).
+ * Empty when there is none or the database cannot be read; never throws. */
+export async function loadSamples(host: string): Promise<Sample[]> {
   try {
-    const raw = localStorage.getItem(key(host));
-    const list = raw ? (JSON.parse(raw) as Sample[]) : [];
-    return Array.isArray(list) ? list.filter((s) => typeof s?.t === 'number') : [];
+    return await trendSamples(host, MAX_SAMPLES);
   } catch {
     return [];
-  }
-}
-
-export function recordSample(host: string, status: HostStatus): void {
-  const s = sampleOf(status);
-  if (!s) return;
-  try {
-    const list = readSamples(host);
-    const next = appendSample(list, s);
-    if (next !== list) localStorage.setItem(key(host), JSON.stringify(next));
-  } catch {
-    /* storage blocked: no trend, nothing else is affected */
   }
 }
