@@ -201,7 +201,7 @@
       </nav>
       <main class="app-pane">
         {#if mode === 'fleet'}
-          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onprobe={probeById} onrefresh={refreshAll} onadd={() => (dialog = { kind: 'add' })} refreshing={refreshingAll} />
+          <FleetDashboard {hosts} {statuses} {busy} {now} {bundleVersion} {bundleSignature} {accountsVersion} onselect={pickHost} onaccounts={() => (mode = 'accounts')} onnettest={() => (mode = 'nettest')} onprobe={probeById} onrefresh={refreshAll} onadd={() => (dialog = { kind: 'add' })} refreshing={refreshingAll} />
         {:else if mode === 'accounts'}
           <AccountsPage {hosts} onchanged={accountsChanged} />
         {:else if mode === 'nettest'}

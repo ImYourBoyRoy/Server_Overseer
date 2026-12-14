@@ -11,6 +11,7 @@
   import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, validAccountName, fleetIssues, fleetTotals, issueGroups, setupSteps, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor } from './derive.ts';
   import type { TabId } from './derive.ts';
   import AgentsPanel from './AgentsPanel.svelte';
+  import NetFleetBar from './NetFleetBar.svelte';
   import RunPanel from './RunPanel.svelte';
   import SetupChecklist from './SetupChecklist.svelte';
   import { getPref, setPref } from './prefs.ts';
@@ -27,6 +28,7 @@
     accountsVersion,
     onselect,
     onaccounts,
+    onnettest,
     onprobe,
     onrefresh,
     onadd,
@@ -44,6 +46,7 @@
     accountsVersion: number;
     onselect: (id: string, tab?: TabId) => void;
     onaccounts: () => void;
+    onnettest: () => void;
     /** The read-only status check for one host; the window shows what it returns. */
     onprobe: (id: string) => Promise<HostStatus>;
     onrefresh: () => void;
@@ -258,6 +261,8 @@
       <button class="btn btn-secondary" onclick={onaccounts}>Accounts…</button>
     </div>
   </header>
+
+  <NetFleetBar {hosts} {statuses} {now} onopen={onnettest} />
 
   {#if showSetup}
     <SetupChecklist {steps} oncta={setupAction} ondismiss={() => { setupHidden = true; setPref('setup.hidden', '1'); }} />
