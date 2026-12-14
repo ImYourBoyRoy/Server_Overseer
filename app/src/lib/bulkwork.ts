@@ -5,6 +5,10 @@
 import type { Control, Item, RunSettings } from './bulkrun.ts';
 import { messageOf } from './bulkrun.ts';
 import type { BulkKind } from './derive.ts';
+import { SERVICE_RUN_FEATURE } from './derive.ts';
+import { postCondition, planServer, readUnitFor, settleLostReply, stateOf, unitReadFailure, SERVER_BUSY as UNIT_BUSY } from './servicebulk.ts';
+import type { UnitRead } from './servicebulk.ts';
+import { serviceBulk } from './services.ts';
 import { readFailure, sameIgnoringStamps } from './settingscopy.ts';
 import type { AccountChoice, HostStatus, InstallOptions, JobRecord, Operation, Reply, SettingsInfo } from './types.ts';
 
@@ -25,6 +29,8 @@ export interface Env {
   /** The daemon says a job is running. */
   busy(host: string): boolean;
   daemonVersion(host: string): string | undefined;
+  /** `StatusInfo.features` as the daemon last reported them; absent for a daemon too old to list any. */
+  features(host: string): readonly string[] | undefined;
   verdict(host: string): { id: string; action: string; blockers: number } | null;
   /** The read-only status check. Also refreshes what the window shows. */
   probe(host: string): Promise<HostStatus>;
@@ -150,10 +156,88 @@ async function settingsWork(env: Env, item: Item, ctl: Control): Promise<'ok' | 
   return 'ok';
 }
 
+/** One server, one service action (docs/SERVICES_MANAGER.md 13.1). Read the unit first and skip, with the host's own sentence, what it
+ * will not do; record what the unit is BEFORE the write; send the typed operation once; follow the job; read the unit again and
+ * compare it with the design's post-condition. A lost reply is settled by READING again, never by sending the action twice. */
+async function serviceWork(env: Env, item: Item, ctl: Control): Promise<'ok' | 'skipped'> {
+  const m = item.meta?.service;
+  if (!m) throw new Error('There was nothing to do for this server, so nothing was changed.');
+  const host = item.host;
+  let op: Operation;
+  try {
+    op = serviceBulk(m.unit, m.action); // the unit name is checked here, before anything is sent
+  } catch (e) {
+    throw new Error(messageOf(e));
+  }
+  const call = (h: string, o: Operation) => env.call(h, o);
+
+  // A daemon without services/2 is skipped without being asked anything: it cannot answer the per-action questions anyway.
+  const features = env.features(host);
+  ctl.set('running', `Reading ${m.unit}…`);
+  const first: UnitRead = features?.includes(SERVICE_RUN_FEATURE)
+    ? await readUnitFor(call, host, m.unit, env.nowMs())
+    : { ok: false, failure: unitReadFailure(new Error('not read'), m.unit), at: env.nowMs() };
+  const plan = planServer(m.unit, m.action, first, { features, holds: m.holds });
+  if (plan.state === 'error') throw new Error(plan.text);
+  if (plan.state === 'skip') {
+    ctl.set('skipped', plan.text);
+    return 'skipped';
+  }
+  const before = plan.before!;
+
+  // Write-ahead: the state the unit is in NOW (not the preview's) is saved before the action is sent.
+  const svc = ctl.step.svc ?? (ctl.step.svc = { unit: m.unit, action: m.action, before });
+  svc.before = before;
+  delete svc.after;
+  ctl.save?.();
+
+  ctl.set('running', `Sending ${m.action.replace('_', '-')} to ${m.unit}…`);
+  let reply: Reply;
+  try {
+    reply = await env.call(host, op);
+  } catch (e) {
+    const kind = typeof e === 'object' && e !== null ? (e as { kind?: string }).kind : undefined;
+    const code = typeof e === 'object' && e !== null ? (e as { code?: string }).code : undefined;
+    if (kind === 'remote' && (code === 'busy' || code === 'held')) {
+      ctl.set('skipped', UNIT_BUSY);
+      return 'skipped';
+    }
+    if (kind === 'remote' || kind === 'not_installed' || kind === 'not_in_group') throw new Error(messageOf(e));
+    // The host may have applied it before the reply was lost. Settle it by reading; the action is never sent again.
+    ctl.set('running', 'The reply was lost. Reading the unit again to see whether it was applied…');
+    const again = await readUnitFor(call, host, m.unit, env.nowMs());
+    if (!again.ok) throw new Error(`Unknown result: the reply was lost and ${m.unit} could not be read again (${messageOf(e)}). Check it; a retry reads first.`);
+    const now = stateOf(again.info);
+    if (settleLostReply(m.unit, m.action, before, now) === 'applied') {
+      svc.after = now;
+      ctl.set('ok', `Applied; the reply was lost. ${postCondition(m.unit, m.action, now).text}`);
+      return 'ok';
+    }
+    throw new Error(`Unknown result: the reply was lost and ${m.unit} shows no sign that it was applied (it is ${now.active}${now.sub && now.sub !== now.active ? ` (${now.sub})` : ''}). The job may still be running; check it. A retry reads first.`);
+  }
+  if (reply.kind !== 'accepted') throw new Error('The daemon sent a reply this window does not understand. Check the server.');
+  ctl.step.jobId = reply.job_id;
+  const j = await follow(env, host, reply.job_id, ctl, minutes(10), false);
+  if (j === 'gone' || j.state !== 'ok') throw j === 'gone' ? new Error('The daemon stopped answering during the job.') : failedJob(j);
+
+  ctl.set('running', 'Reading the unit again to check the result…');
+  const post = await readUnitFor(call, host, m.unit, env.nowMs());
+  if (!post.ok) throw new Error(`The job finished, but ${m.unit} could not be read afterwards (${post.failure.text}). Check it.`);
+  const now = stateOf(post.info);
+  svc.after = now;
+  const check = postCondition(m.unit, m.action, now);
+  if (!check.ok) throw new Error(check.text);
+  ctl.set('ok', m.holds ? `Restored. ${check.text}` : check.text);
+  return 'ok';
+}
+
 export function makeWork(kind: BulkKind, env: Env, settings: RunSettings): (item: Item, ctl: Control) => Promise<'ok' | 'skipped'> {
   switch (kind) {
     case 'settings':
       return (item, ctl) => settingsWork(env, item, ctl);
+
+    case 'service':
+      return (item, ctl) => serviceWork(env, item, ctl);
 
     case 'daemon':
       return async (item, ctl) => {

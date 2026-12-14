@@ -403,7 +403,7 @@ static CAPABILITIES: &[Capability] = &[
         class: None,
         since: "services/2",
         phase: "S4",
-        summary: "Restart or start a service on several servers, one at a time.",
+        summary: "Change one service on several servers, canary first (the app only).",
         description: "",
         why_not: &[(Surface::Cli, "one host per socket"), (Surface::Mcp, "agents never act on several hosts")],
         params: NO_PARAMS,
@@ -414,10 +414,10 @@ pub fn service_capabilities() -> &'static [Capability] {
     CAPABILITIES
 }
 
-/// Whether a phase's rows are built in this tree (S0 to S3 are; S4 and S5 are planned and their surfaces are skipped by
-/// the parity tests until they land).
+/// Whether a phase's rows are built in this tree (S0 to S4 are, against fakes only; S5 is the closeout and owns no row).
+/// A planned phase's surfaces are skipped by the parity tests until it lands.
 pub fn phase_built(phase: &str) -> bool {
-    matches!(phase, "S0" | "S1" | "S2" | "S3")
+    matches!(phase, "S0" | "S1" | "S2" | "S3" | "S4" | "S5")
 }
 
 /// The canonical typed operation a row builds (a fixed example unit), for the tests that round-trip it. `None` for rows

@@ -711,7 +711,7 @@
       "action": null,
       "agents": "never",
       "app": "serviceBulk",
-      "built": false,
+      "built": true,
       "class": null,
       "cli": null,
       "id": "service.bulk",
@@ -721,7 +721,7 @@
       "params": [],
       "phase": "S4",
       "since": "services/2",
-      "summary": "Restart or start a service on several servers, one at a time.",
+      "summary": "Change one service on several servers, canary first (the app only).",
       "why_not": [
         {
           "surface": "cli",

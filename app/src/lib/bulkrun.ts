@@ -2,7 +2,7 @@
 // breaker that stops starting new servers after too many failures, and a stop that never touches a server already
 // being worked on. Plain TypeScript with injected dependencies, so it is tested without a window or a host.
 
-import type { AccountChoice, UpdateSettings } from './types.ts';
+import type { AccountChoice, ServiceAction, UpdateSettings } from './types.ts';
 import type { BulkKind } from './derive.ts';
 
 export type StepState = 'queued' | 'starting' | 'running' | 'waiting' | 'ok' | 'failed' | 'skipped' | 'unknown';
@@ -23,6 +23,28 @@ export interface StepUndo {
   revision_after?: string;
 }
 
+/** What a unit was doing, as the host reported it: the part of `UnitInfo` a service run compares and restores. */
+export interface UnitState {
+  active: string;
+  sub: string;
+  /** systemd's `UnitFileState`: `enabled`, `disabled`, `static`, ... */
+  enablement: string;
+  /** systemd's `Result` word (`success`, `exit-code`, ...), or empty. */
+  result: string;
+  /** Unix seconds it last became active, and its main process: how a lost restart is told from no restart. */
+  since: number | null;
+  pid: number | null;
+}
+
+/** A service run's record for one server, saved BEFORE the first write (the state the unit was in) and completed once the host
+ * confirmed the result (the state the run left it in). Undo reads only this. */
+export interface StepService {
+  unit: string;
+  action: ServiceAction;
+  before: UnitState;
+  after?: UnitState;
+}
+
 export interface Step {
   host: string;
   name: string;
@@ -31,6 +53,8 @@ export interface Step {
   jobId?: string;
   /** Settings runs only: the write-ahead undo record. */
   undo?: StepUndo;
+  /** Service runs only: the write-ahead record of what the unit was, and what the run left it as. */
+  svc?: StepService;
   /** Epoch milliseconds. */
   startedAt?: number;
   endedAt?: number;
@@ -62,6 +86,8 @@ export interface Run {
   source?: string;
   /** Settings runs only: the id of the run this one undoes. */
   undoOf?: string;
+  /** Service runs only: the unit and the action every server was asked for (a retry asks for the same). */
+  service?: { unit: string; action: ServiceAction };
 }
 
 /** What a settings write needs to know, read when the preview was made. */
@@ -76,6 +102,16 @@ export interface SettingsMeta {
   fileMayChange?: boolean;
 }
 
+/** What a service write needs to know, read when the preview was made. */
+export interface ServiceMeta {
+  unit: string;
+  action: ServiceAction;
+  /** What the preview saw; the worker reads again and records what it finds before it writes. */
+  before: UnitState;
+  /** An undo only: the unit must still be in the state the run left it in (`dim` says which part), else it is "moved on". */
+  holds?: { dim: 'up' | 'boot'; value: string };
+}
+
 /** What the work for one server needs to know, read when the run was planned. */
 export interface Meta {
   /** The daemon is not installed yet (a first install, not an update). */
@@ -88,6 +124,8 @@ export interface Meta {
   uptimeBefore?: string;
   /** A settings run: what to write, and what it replaces. */
   settings?: SettingsMeta;
+  /** A service run: what to ask for, and what the unit was. */
+  service?: ServiceMeta;
 }
 
 export interface Item {
@@ -105,6 +143,8 @@ export interface Control {
   set(state: StepState, text: string): void;
   /** True once the person asked to stop: finish what is under way, start nothing new. */
   stopping(): boolean;
+  /** Save the run now (a write-ahead record must be on disk before the write it protects). Absent in tests that do not save. */
+  save?(): void;
 }
 
 export interface Deps {
@@ -123,6 +163,8 @@ export const DEFAULTS: Record<BulkKind, { maxParallel: number; stopAfter: number
   // A settings write is cheap and reversible; the canary proves the shape on the first server (the daemon accepts it,
   // apt-mark works there, the reply equals the preview) before the rest.
   settings: { maxParallel: 4, stopAfter: 2, canary: 1 },
+  // A service action is one systemctl verb the host checks again; the canary proves the unit and the verb on the first server.
+  service: { maxParallel: 4, stopAfter: 2, canary: 1 },
 };
 
 export const BACK_MINUTES = 15;
@@ -147,7 +189,7 @@ export const messageOf = (e: unknown): string => (e instanceof Error ? e.message
 
 const copyOf = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-export function newRun(kind: BulkKind, title: string, items: Item[], settings: RunSettings, nowMs: number, id: string, extra: { source?: string; undoOf?: string } = {}): Run {
+export function newRun(kind: BulkKind, title: string, items: Item[], settings: RunSettings, nowMs: number, id: string, extra: { source?: string; undoOf?: string; service?: Run['service'] } = {}): Run {
   return {
     id,
     kind,
@@ -159,6 +201,7 @@ export function newRun(kind: BulkKind, title: string, items: Item[], settings: R
     note: '',
     ...(extra.source ? { source: extra.source } : {}),
     ...(extra.undoOf ? { undoOf: extra.undoOf } : {}),
+    ...(extra.service ? { service: { ...extra.service } } : {}),
     steps: items.map((i) => ({
       host: i.host,
       name: i.name,
@@ -166,6 +209,8 @@ export function newRun(kind: BulkKind, title: string, items: Item[], settings: R
       text: i.ok ? 'Waiting for a free slot.' : i.reason,
       // Write-ahead: the record that undoes a settings write exists (and is saved by the first `save()`) before any write.
       ...(i.ok && i.meta?.settings ? { undo: { before: copyOf(i.meta.settings.before), result: copyOf(i.meta.settings.result), revision_before: i.meta.settings.expectRevision } } : {}),
+      // Write-ahead for a service run: what the unit was is in the first saved record, before any write.
+      ...(i.ok && i.meta?.service ? { svc: { unit: i.meta.service.unit, action: i.meta.service.action, before: copyOf(i.meta.service.before) } } : {}),
     })),
   };
 }
@@ -216,6 +261,7 @@ export function execute(run: Run, items: Item[], deps: Deps): Handle {
             step.text = text;
           },
           stopping: () => stopRequested,
+          save,
         };
         try {
           const out = await deps.work(next.item, ctl);

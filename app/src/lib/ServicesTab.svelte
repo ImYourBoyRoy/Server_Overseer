@@ -7,6 +7,7 @@
   import { explain } from './explain.ts';
   import Panel from './Panel.svelte';
   import ServiceDrawer from './ServiceDrawer.svelte';
+  import { serviceDialog } from './servicedialog.svelte.ts';
   import {
     GROUP_LABELS, KINDS, KIND_LABELS, OLD_DAEMON_NOTE, badgesOf, buildOp, carefulSentence, doneWord, effect as effectWords, firstState, flagCounts, groupUnits, hostCanManage, isProtected, label, matchesUnit,
     noteSentence, offeredActions, pausedSentence, rowFromProbe, serviceList, sortUnits, stateCounts, whyNoActions,
@@ -356,7 +357,7 @@
 </Panel>
 
 {#if inspecting}
-  <ServiceDrawer {host} {view} unit={inspecting} protection={view.protection} {paused} {now} onaction={ask} onclose={() => (inspecting = null)} />
+  <ServiceDrawer {host} {view} unit={inspecting} protection={view.protection} {paused} {now} onaction={ask} onbulk={(u) => serviceDialog.open({ unit: u, source: host.id })} onclose={() => (inspecting = null)} />
 {/if}
 
 <ConfirmDialog

@@ -15,6 +15,7 @@
     paused = '',
     now,
     onaction,
+    onbulk,
     onclose,
   }: {
     host: Host;
@@ -27,6 +28,8 @@
     now: number;
     /** `warn` is the host's caution for this unit, shown in the confirmation; empty when there is none. */
     onaction: (unit: string, action: ServiceAction, warn: string) => void;
+    /** Open the fleet dialog for this unit ("Do this on other servers…"). Absent where there are no other servers to ask. */
+    onbulk?: (unit: string) => void;
     onclose: () => void;
   } = $props();
 
@@ -337,6 +340,9 @@
               </ul>
             {/if}
             {#each refusals as w (w)}<p class="unit-p muted small">{w}</p>{/each}
+            {#if onbulk && caps.version >= 2 && note?.level !== 'blocked' && note?.level !== 'guarded'}
+              <p class="unit-p"><button class="btn btn-quiet btn-sm fw-regular" onclick={() => onbulk(name)} aria-describedby="svc-bulk-hint">Do this on other servers…</button> <span class="muted small" id="svc-bulk-hint">Restart, start or reload {name} on several servers, one at a time.</span></p>
+            {/if}
             {#if paused}<p class="unit-p muted small">{paused}</p>{/if}
           {/if}
 

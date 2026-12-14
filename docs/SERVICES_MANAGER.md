@@ -1,7 +1,7 @@
 # ./docs/SERVICES_MANAGER.md
 # Service manager: one vocabulary across the app, the CLI and MCP (design)
 
-Status: **S0 to S3 built 2026-12-10, against fakes only (S4 and S5 are still a proposal).** The proposal was written 2026-12-08 by a
+Status: **S0 to S5 built 2026-12-10 to 2026-12-14, against fakes only.** S4 (fleet bulk, section 13.1) and the S5 closeout were built 2026-12-14; see "13.1 as built" for the deviations. **Unproven:** nothing here has run on a real host or fleet; the guarded restart of ssh and tailscaled and the bulk run have only run against scripted fakes, the dialog was looked at in a throwaway mock window (dark at 800 px, light at 390 px, a keyboard pass) and not driven by a person, the Services-tab entry ("Do this on other servers...") was checked by type-checking only, and a rehearsal on a disposable guest (H3) is still to do. The proposal was written 2026-12-08 by a
 design agent without changing code. Built: the parity skeleton (capability table, wording table with reason ids, generated snapshot
 `app/src/lib/generated/service-table.json`, the parity tests of section 12), protection v2 (`resolve_protection` with its fuzz
 tests), the S0 reads (`ListUnits`, the extended `ReadUnit`, `ReadJournal`), the S1 actions (start, restart, reload, reset-failed),
@@ -37,7 +37,7 @@ their own menu entries from the host's allowed list, not as a checkbox; (12) `uf
 "job already running" sentence because a test pins it. **Tightening to know about:** a host that set `restart = auto` no longer lets an
 agent restart a careful or guarded service, touch a unit the update rules require, or edit an override without a person: those are
 class `critical`, which has no auto mode; stop, enable and disable moved to the new `service` class, which starts as `ask` on every host.
-Not built: S4 (bulk), S5 closeout, the schedules step.
+Not built: the schedules step (13.2).
 It answers the owner's request of 2026-12-08: "it would be VERY useful to be able
 to modify all of these services easily from the utility too ... make sure it ensures full continuity between UI, CLI, and MCP."
 It extends requirement **D1** (control services) and **D3** (read and edit units) in `docs/REQUIREMENTS.md`, which are today
@@ -714,7 +714,7 @@ Every icon-only control has an `aria-label` ("Restart cups.service" [code: today
 colour is never the only signal; contrast follows `contrast.test.ts` [code]. The DOM behaviour is not covered by the existing test
 runner (`node --test`, no DOM); this design adds pure-function tests only and states the gap (section 17.4).
 
-**Bulk and agents panel.** The Fleet page gets "Restart a service on selected servers..." in S4 (section 13.1). The Agents panel gets the
+**Bulk and agents panel.** The Fleet page gets "Change a service..." in S4 (section 13.1, built). The Agents panel gets the
 `Service changes` mode row and the locked `Critical` row (7.2), and shows the phrase field for a guarded request.
 
 ## 11. The wording table and how the app gets it
@@ -909,7 +909,7 @@ and the keyboard rules are not executed by any test here; they need a run of the
 
 ## 13. Fleet, bulk, schedules, neighbours
 
-### 13.1 Bulk (S4, optional)
+### 13.1 Bulk (S4, built 2026-12-14)
 
 A new bulk kind **`service`** on the existing runner [code: `BulkKind`, `makeWork`, `DEFAULTS`], in the style of the settings copy:
 pick a unit name and an action (`restart`, `start`, `reload`, `reset-failed`; `stop` and `disable` behind a second tick), pick servers.
@@ -921,6 +921,29 @@ any warn-level unit is involved. An undo for `stop`/`disable`/`enable`: the pre-
 and "Undo this run" restores only servers still in the state the run left them in (the same rule as the settings copy). Unfinished servers
 can be retried; a lost reply is never retried blindly (the unit is read again). Hosts without `services/2` are listed as "older daemon" and
 skipped. There is no MCP and no CLI form (the CLI speaks to one socket; agents never act on several hosts [code: no multi-host MCP verb]).
+
+**13.1 as built (2026-12-14).** Code: `app/src/lib/servicebulk.ts` (pure: the per-server plan and its skip sentences, the post-condition,
+the confirmation rule, the undo plan, the 80 KiB record rule, the unit suggestions), `bulkwork.ts` (`serviceWork`), `bulkrun.ts` (the
+`service` defaults and the `svc` record on each step), `ServiceBulkDialog.svelte` with `servicedialog.svelte.ts`, entries on the Fleet
+page action bar ("Change a service...") and in the Services drawer ("Do this on other servers..."), styles in
+`styles/components/service-bulk.css`. Tests: `servicebulk.test.ts` (pure) and the scripted-fake runner tests at the end of `bulk.test.ts`.
+How it differs from the proposal above:
+
+- **One plain click is the rule; a typed phrase is the exception.** Restart, start, reload and reset-failed ask one confirmation that states
+  the count and the consequence. The phrase `<action> <unit> on N servers` is asked only for stop, disable and enable (the second tick) or
+  when a careful unit (warn-level, or one the host's update rules require) would run on more than 3 servers. Undo uses the same rule, not
+  the proposed `undo service change on N servers` phrase.
+- **Write-ahead is real.** The worker reads the unit just before the write, stores that fresh state in the step and saves the run
+  (`Control.save`) before the operation is sent, so a stale preview cannot corrupt the undo record. The result is stored after the job.
+- **Retry convention.** Skips that begin "Not started" (busy, unreachable, daemon not answering, a job running, held by the canary or the
+  breaker) are retried; final skips (older daemon, no such unit, blocked, guarded, already as asked, moved on) are not.
+- A **busy** write is a skip, never a failure, and does not feed the breaker. A **lost reply** is never resent: the unit is read again and
+  `settleLostReply` claims success only when the unit shows it (a restart needs a newer start time or a changed process; a reload leaves no
+  trace, so it is never claimed); otherwise the step ends "Unknown result" and a retry reads first.
+- **Not offered in bulk:** `enable_now` and `disable_now` (two effects at once), and any guarded or blocked unit for any action.
+- The unit name is checked in the app (`unitNameProblem` in `services.ts`, mirroring the daemon's rules) before any server is called, because
+  the app had no such check; the same function builds the operation (`serviceBulk`, the parity row `service.bulk`).
+- The backend must accept run kind `service` in `bulk_set_limits` and the saved preferences (done in the store session, `bulkstate.rs`).
 
 ### 13.2 Schedules (later)
 

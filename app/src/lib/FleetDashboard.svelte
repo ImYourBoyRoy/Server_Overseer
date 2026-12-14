@@ -8,6 +8,7 @@
   import { limitsProblem } from './bulkrun.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import { copyDialog } from './copydialog.svelte.ts';
+  import { serviceDialog } from './servicedialog.svelte.ts';
   import { viewFor } from './daemon.svelte.ts';
   import { type BusyItem, type BulkFacts, type BulkKind, type DaemonFreshness, DEFAULT_RULES, bulkEligibility, busyReport, busySentence, daemonFreshness, validAccountName, fleetIssues, fleetTotals, issueGroups, setupSteps, ago, fullestDisk, gaugeTone, levelOf, rebootSteps, restartNeeded, shutsVmsDown, summarize, upFor } from './derive.ts';
   import type { TabId } from './derive.ts';
@@ -161,6 +162,13 @@
   /** Select what a run did not get through and ask again; eligibility is checked afresh, so a server that is fine now is included. */
   function retry(run: Run, hosts: string[]) {
     if (working) return;
+    if (run.kind === 'service') {
+      // A service run reads each unit again and previews it from scratch, like the settings copy.
+      const original = run.undoOf ? bulk.history.find((h) => h.id === run.undoOf) : undefined;
+      if (original) serviceDialog.undo(original, hosts);
+      else serviceDialog.retry(run, hosts);
+      return;
+    }
     if (run.kind === 'settings') {
       // A settings run is read and previewed again from scratch: a server that moved on shows its new state.
       const original = run.undoOf ? bulk.history.find((h) => h.id === run.undoOf) : undefined;
@@ -172,7 +180,7 @@
     ask(run.kind);
   }
 
-  const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down', settings: 'Copy update settings' };
+  const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down', settings: 'Copy update settings', service: 'Change a service' };
 
   const plan = $derived(confirming ? chosen.map((r) => ({ r, e: bulkEligibility(confirming!, r.facts) })) : []);
   const doing = $derived(plan.filter((p) => p.e.ok));
@@ -208,6 +216,9 @@
     void bulk.saveLimits(kind, chosenLimits.maxParallel, chosenLimits.stopAfter, chosenLimits.canary);
     bulk.start(kind, items, chosenLimits, onprobe);
   }
+
+  /** Put back what a run changed: a settings copy or a service run, each in its own dialog. */
+  const undoRun = (r: Run) => (r.kind === 'service' ? serviceDialog.undo(r) : copyDialog.undo(r));
 
   const FRESH_TEXT: Record<DaemonFreshness, string> = { checking: 'Checking…', current: 'Up to date', outdated: 'Update available', stopped: 'Not running', missing: 'Not installed', unknown: '' };
   const working = $derived(bulk.working);
@@ -342,7 +353,7 @@
     </div>
   </section>
 
-  <RunPanel part="active" onselect={(id) => onselect(id)} onretry={retry} onundo={(r) => copyDialog.undo(r)} />
+  <RunPanel part="active" onselect={(id) => onselect(id)} onretry={retry} onundo={undoRun} />
 
   <AgentsPanel {hosts} {now} onselect={(id) => onselect(id)} />
   <RecentChanges {hosts} {now} {onselect} />
@@ -444,7 +455,7 @@
     {/each}
   </div>
 
-  <RunPanel part="history" onselect={(id) => onselect(id)} onretry={retry} onundo={(r) => copyDialog.undo(r)} />
+  <RunPanel part="history" onselect={(id) => onselect(id)} onretry={retry} onundo={undoRun} />
 
   {#if chosen.length}
     <div class="fleet-actionbar" role="region" aria-label="Actions on {chosen.length} selected">
@@ -454,6 +465,7 @@
       <button class="btn btn-warn" disabled={working} onclick={() => ask('shutdown')}>Shut down…</button>
       <button class="btn btn-secondary" disabled={working} onclick={() => ask('daemon')}>Daemon…</button>
       <button class="btn btn-secondary" disabled={working} onclick={() => copyDialog.copy(null, chosen.map((r) => r.host.id), false)}>Copy update settings…</button>
+      <button class="btn btn-secondary" disabled={working} onclick={() => serviceDialog.open({ targets: chosen.map((r) => r.host.id) })}>Change a service…</button>
       <button class="btn btn-secondary" onclick={() => (sel = {})}>Clear</button>
     </div>
   {/if}

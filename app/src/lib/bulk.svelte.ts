@@ -11,7 +11,7 @@ import { viewFor } from './daemon.svelte.ts';
 import type { BulkKind } from './derive.ts';
 import type { BulkPrefs, HostStatus } from './types.ts';
 
-const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down', settings: 'Copy update settings' };
+const KIND_TITLE: Record<BulkKind, string> = { daemon: 'Install or update the daemon', updates: 'Install updates', reboot: 'Restart', shutdown: 'Shut down', settings: 'Copy update settings', service: 'Change a service' };
 const POLL_MS = 4000;
 /** The backend keeps the newest 200 runs; the window shows no more than that either. */
 const HISTORY_CAP = 200;
@@ -30,6 +30,7 @@ export function realEnv(probe: (id: string) => Promise<HostStatus>): Env {
     reachable: (h) => viewFor(h).availability === 'ready',
     busy: (h) => !!viewFor(h).status?.running,
     daemonVersion: (h) => viewFor(h).status?.daemon_version,
+    features: (h) => viewFor(h).status?.features,
     verdict: (h) => {
       const v = viewFor(h).verdict;
       return v ? { id: v.id, action: v.doc.restart.action, blockers: v.doc.restart.blockers.length } : null;
@@ -111,7 +112,7 @@ class BulkStore {
   }
 
   /** `extra.title` replaces the generic title (an undo says so); it never names a server, because an OS notification shows it. */
-  start(kind: BulkKind, items: Item[], limits: Partial<RunSettings>, probe: (id: string) => Promise<HostStatus>, extra: { title?: string; source?: string; undoOf?: string } = {}): void {
+  start(kind: BulkKind, items: Item[], limits: Partial<RunSettings>, probe: (id: string) => Promise<HostStatus>, extra: { title?: string; source?: string; undoOf?: string; service?: Run['service'] } = {}): void {
     if (this.working) return;
     const settings = clampSettings(limits, kind);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -125,7 +126,7 @@ class BulkStore {
         const rec = plain(r);
         historySave(rec).then(
           () => (this.historyProblem = ''),
-          (e) => (this.historyProblem = `This run could not be saved to the history${run.kind === 'settings' ? ', so it may not be possible to undo it later' : ''}: ${messageOf(e)}`),
+          (e) => (this.historyProblem = `This run could not be saved to the history${run.kind === 'settings' || run.kind === 'service' ? ', so it may not be possible to undo it later' : ''}: ${messageOf(e)}`),
         );
         const i = this.history.findIndex((h) => h.id === rec.id);
         if (i >= 0) this.history[i] = rec;

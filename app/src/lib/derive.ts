@@ -1,4 +1,5 @@
 import type { BusyRules, DiskItem, HostStatus, Policy, TaskAction, ThermalReading, Verdict, AccountInfo, AccountSpec, RunOptions, SkipStage, UpdateSettings, PackageLock, SettingsInfo } from './types.ts';
+import { hostCanManage, reasonSentence } from './services.ts';
 
 export type Level = 'loading' | 'down' | 'restart' | 'updates' | 'ok';
 
@@ -788,7 +789,7 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown' | 'settings';
+export type BulkKind = 'daemon' | 'updates' | 'reboot' | 'shutdown' | 'settings' | 'service';
 
 export interface BulkFacts {
   local: boolean;
@@ -815,6 +816,8 @@ export interface BulkFacts {
   thermalCaution?: string | null;
   /** The daemon says one of its jobs is running (a settings change is refused then). */
   jobRunning?: boolean;
+  /** `StatusInfo.features` as the daemon reported them (a service run needs `services/2`). */
+  features?: readonly string[] | null;
 }
 
 export interface Eligibility {
@@ -836,9 +839,24 @@ export function settingsEligibility(f: { excluded?: boolean; availability: strin
   return { ok: true, reason: 'Its update settings will be read, compared and, if they differ, written.' };
 }
 
+/** The newest feature a service run needs: the reload, clear-failure and protection answers every skip is built from. */
+export const SERVICE_RUN_FEATURE = 'services/2';
+
+/** Whether a server can take part in a service run, before its unit is read. `Not started` marks what a retry picks up again.
+ * Like a settings write, a service action cannot cut the app off (a guarded unit is never touched), so this device may take part. */
+export function serviceEligibility(f: { excluded?: boolean; availability: string; jobRunning?: boolean; features?: readonly string[] | null }): Eligibility {
+  if (f.excluded) return { ok: false, reason: 'Left out of bulk actions. Turn it back on in the fleet list.' };
+  if (f.availability === 'not_installed') return { ok: false, reason: 'The daemon is not installed on this server.' };
+  if (f.availability !== 'ready') return { ok: false, reason: 'Not started: the daemon does not answer on this server.' };
+  if (hostCanManage(f.features).version < 2) return { ok: false, reason: reasonSentence('old_daemon', { feature: SERVICE_RUN_FEATURE }) };
+  if (f.jobRunning) return { ok: false, reason: 'Not started: a job is running on this server.' };
+  return { ok: true, reason: 'Its unit will be read and, if the action applies, changed.' };
+}
+
 /** Whether a host can take part in a bulk action, and why not. The daemon and installer re-check everything. */
 export function bulkEligibility(kind: BulkKind, f: BulkFacts): Eligibility {
   if (kind === 'settings') return settingsEligibility(f);
+  if (kind === 'service') return serviceEligibility(f);
   if (f.local) return { ok: false, reason: kind === 'daemon' ? 'This is the device the app runs on. Update it from a terminal.' : 'This is the device the app runs on.' };
   if (f.excluded && kind !== 'daemon') return { ok: false, reason: 'Left out of bulk actions. Turn it back on in the fleet list.' };
   if (kind === 'daemon') {
@@ -1061,6 +1079,7 @@ const GROUP_LABEL: Record<BulkKind, (n: number) => string> = {
   daemon: (n) => `Update the daemon on ${n} servers`,
   shutdown: (n) => `Shut down ${n} servers`,
   settings: (n) => `Copy update settings to ${n} servers`,
+  service: (n) => `Change a service on ${n} servers`,
 };
 
 /** When the same fix applies to two or more servers, one button for all of them. */

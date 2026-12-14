@@ -3,6 +3,7 @@
   import { STEP_MARK, STEP_WORD, runSummary, unfinishedHosts } from './bulkrun.ts';
   import type { Run, Step } from './bulkrun.ts';
   import { duration } from './derive.ts';
+  import { undoable as serviceUndoable } from './servicebulk.ts';
   import { notificationsOn, setNotificationsOn } from './notify.ts';
 
   let { onselect, onretry, onundo, part = 'both' }: { onselect: (id: string) => void; onretry: (run: Run, hosts: string[]) => void; onundo?: (run: Run) => void; part?: 'active' | 'history' | 'both' } = $props();
@@ -26,9 +27,10 @@
     if (!s.startedAt) return '';
     return duration(s.startedAt / 1000, s.endedAt ? s.endedAt / 1000 : null, now);
   }
-  /** A settings run can be undone while its record of what each server held is in the history. */
-  const undoable = (r: Run) => r.kind === 'settings' && r.state !== 'running' && r.steps.some((s) => s.undo?.revision_after);
-  const undoLabel = (r: Run) => (r.undoOf ? 'Undo this undo' : 'Undo this copy');
+  /** A settings run can be undone while its record of what each server held is in the history; so can a service run that stopped,
+   * enabled or disabled a unit, for the servers still in the state it left them in. */
+  const undoable = (r: Run) => (r.kind === 'settings' && r.state !== 'running' && r.steps.some((s) => s.undo?.revision_after)) || serviceUndoable(r);
+  const undoLabel = (r: Run) => (r.undoOf ? 'Undo this undo' : r.kind === 'service' ? 'Undo this run' : 'Undo this copy');
   const when = (sec: number) => new Date(sec * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const tone = (state: string) => (state === 'running' ? 'run' : state === 'done' ? 'ok' : state === 'breaker' ? 'bad' : 'muted');
   const limitsText = (r: Run) => `up to ${r.settings.maxParallel} at a time · ${r.settings.stopAfter ? `stops after ${r.settings.stopAfter} failure${r.settings.stopAfter === 1 ? '' : 's'}` : 'never stops early'}${r.settings.canary ? ` · ${r.settings.canary} canary first` : ''}`;
@@ -94,7 +96,7 @@
     <span class="badge badge-count">{past.length}</span>
   </summary>
   {#if past.length === 0}
-    <p class="run-p muted">Nothing yet. Every update, restart, shutdown and settings copy started here is recorded and kept (the newest 200).</p>
+    <p class="run-p muted">Nothing yet. Every update, restart, shutdown, settings copy and service change started here is recorded and kept (the newest 200).</p>
   {:else}
     <ul class="run-past">
       {#each past as r (r.id)}

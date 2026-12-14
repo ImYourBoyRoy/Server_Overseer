@@ -105,7 +105,7 @@ for a password, and the UI can only probe ids that exist in the inventory.
   `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. The sudo password is typed
   once, sent only to `sudo` on the server on stdin, never stored or logged (tested with a recording stand-in
   for ssh that checks where the password goes). Uninstall and "Remove from Overseer" are there too.
-- **Services (needs the daemon, S0 to S3 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
+- **Services (needs the daemon, S0 to S5 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
   Services tab lists every service, timer, socket and path (search, state chips with counts, Needs restart / Has override /
   Protected, kind, boot setting, grouping), with one-click Clear failure on a failed unit and an action menu that shows why an
   action is unavailable. A row opens a drawer: About, the unit file (read-only), the journal (50 lines, up to 200, "Only
@@ -115,6 +115,14 @@ for a password, and the UI can only probe ids that exist in the inventory.
   is stale), so there is no protection table in the app. Protected units (SSH, networking, the fan controller, Overseer itself)
   are refused by the daemon, and units like Docker show the host's caution in the dialog. A daemon older than `services/1` gets today's list and
   a one-line note.
+  **On several servers (S4):** "Change a service..." on the Fleet page action bar, or "Do this on other servers..." in a unit's drawer, opens one
+  dialog: the unit (suggestions from the chosen servers), the action (Restart is the default; Start, Reload and Clear failure beside it; Stop,
+  Disable and Enable at boot appear after a second tick) and the servers (all that can take part are ticked; each row says what will happen or why it is
+  skipped, in the host's own words). Each server's unit is read first, then changed, then read again and compared with what the action promises. A
+  guarded or blocked unit is never changed from here, a daemon without `services/2` is skipped, a lost reply is never resent. One server goes first
+  (the canary), 4 run at a time, the run stops after 2 failures (all editable and remembered). Restart, start, reload and clear failure ask for one
+  click that states the count; stop, enable and disable (and a careful unit on more than 3 servers) ask you to type `<action> <unit> on N servers`.
+  "Undo this run" for stop, enable and disable puts back only servers still in the state the run left them in. Built against fakes; not run on a real fleet.
 
 ## Run it
 

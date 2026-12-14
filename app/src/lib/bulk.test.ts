@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clampSettings, DEFAULTS, execute, limitsProblem, newRun, runSummary, STEP_MARK, STEP_WORD, unfinishedHosts } from './bulkrun.ts';
-import type { Control, Item, Run, SettingsMeta } from './bulkrun.ts';
+import type { Control, Item, Run, SettingsMeta, UnitState } from './bulkrun.ts';
 import { makeWork } from './bulkwork.ts';
 import type { Env } from './bulkwork.ts';
-import type { HostStatus, JobRecord, Operation, Reply, SettingsInfo, UpdateSettings } from './types.ts';
+import { inverseOf, stateOf } from './servicebulk.ts';
+import { ACTIONS } from './types.ts';
+import type { ActionState, HostStatus, JobRecord, Operation, ProtectionNote, Reply, ServiceAction, SettingsInfo, UnitInfo, UpdateSettings } from './types.ts';
 
 const items = (n: number, bad: number[] = []): Item[] => Array.from({ length: n }, (_, i) => ({ host: `h${i}`, name: `h${i}`, ok: !bad.includes(i), reason: bad.includes(i) ? 'Not eligible.' : '' }));
 const settings = (maxParallel: number, stopAfter: number, canary = 0) => clampSettings({ maxParallel, stopAfter, canary }, 'updates');
@@ -175,10 +177,11 @@ interface Script {
   verdict: { id: string; action: string; blockers: number } | null;
   calls: string[];
   reply: Reply;
+  features: string[] | undefined;
 }
 
 function fake(s: Partial<Script> = {}): { env: Env; s: Script } {
-  const sc: Script = { clock: 0, jobStates: ['ok'], probes: [status()], reachable: [true], busy: [false], verdict: { id: 'v1', action: 'reboot', blockers: 0 }, calls: [], reply: { kind: 'accepted', job_id: 'j1' }, ...s };
+  const sc: Script = { clock: 0, jobStates: ['ok'], probes: [status()], reachable: [true], busy: [false], verdict: { id: 'v1', action: 'reboot', blockers: 0 }, calls: [], reply: { kind: 'accepted', job_id: 'j1' }, features: ['services/1', 'services/2', 'services/3'], ...s };
   const pick = <T>(a: T[]): T => (a.length > 1 ? (a.shift() as T) : a[0]);
   let current: JobRecord | undefined;
   const env: Env = {
@@ -193,6 +196,7 @@ function fake(s: Partial<Script> = {}): { env: Env; s: Script } {
     reachable: () => pick(sc.reachable),
     busy: () => pick(sc.busy),
     daemonVersion: () => '0.2.0',
+    features: () => sc.features,
     verdict: () => sc.verdict,
     probe: async () => pick(sc.probes),
   };
@@ -595,4 +599,343 @@ test('every step state has a symbol and a word, so status is never colour alone'
   assert.deepEqual(Object.keys(STEP_MARK).sort(), [...states].sort());
   assert.deepEqual(Object.keys(STEP_WORD).sort(), [...states].sort());
   for (const k of states) assert.ok(STEP_MARK[k].length > 0 && STEP_WORD[k].length > 0, k);
+});
+
+
+// ---- a service action on several servers (docs/SERVICES_MANAGER.md 13.1) ----------------------------------------------
+
+type Sim = {
+  /** A unit that is not on the host: the read is refused with the daemon's sentence. */
+  missing?: boolean;
+  protection?: ProtectionNote;
+  /** `StatusInfo.features`; the default is a current daemon. */
+  features?: string[] | undefined;
+  /** The write is refused as busy. */
+  busyWrite?: boolean;
+  /** The reply is lost; `applied` says whether the host did it anyway. */
+  lose?: 'applied' | 'dropped';
+  /** The job ends this way (default ok). */
+  job?: JobRecord['state'];
+  /** The job says ok but the unit does not change. */
+  noEffect?: boolean;
+  /** The job never ends. */
+  hang?: boolean;
+  active?: string;
+  sub?: string;
+  enabled?: string;
+  allowedOff?: { action: ServiceAction; reason: ActionState['reason'] };
+};
+type SimState = Required<Pick<Sim, 'active' | 'sub' | 'enabled'>> & { since: number; pid: number; result: string };
+
+const SVC_ALL = Object.keys(ACTIONS) as ServiceAction[];
+
+/** An Env whose daemon is a small systemd per host, with a log of every call in order and a snapshot of the history at each write. */
+function serviceFake(sims: Record<string, Sim>) {
+  const log: string[] = [];
+  const snapshots: { host: string; record: string }[] = [];
+  let saved: () => string = () => '';
+  const st: Record<string, SimState> = {};
+  for (const [h, sim] of Object.entries(sims)) st[h] = { active: sim.active ?? 'active', sub: sim.sub ?? 'running', enabled: sim.enabled ?? 'enabled', since: 1_000, pid: 70, result: 'success' };
+  const jobs: Record<string, JobRecord> = {};
+  let n = 0;
+  const { env } = fake();
+  const clock = { ms: 0 };
+  env.nowMs = () => clock.ms;
+  env.sleep = async (ms) => void (clock.ms += ms || 1000);
+  env.features = (h) => ('features' in sims[h] ? sims[h].features : ['services/1', 'services/2', 'services/3']);
+  env.refreshLight = async () => {};
+  env.job = (h, id) => jobs[`${h}/${id}`];
+  const infoOf = (h: string, unit: string): UnitInfo => {
+    const sim = sims[h];
+    const s = st[h];
+    const actions: ActionState[] = SVC_ALL.map((action) => ({
+      action,
+      allowed: !(sim.allowedOff?.action === action),
+      class: 'restart',
+      confirm: 'none',
+      reason: sim.allowedOff?.action === action ? sim.allowedOff.reason : null,
+      via: null,
+    }));
+    return {
+      name: unit, description: '', active: s.active, sub: s.sub, enabled: s.enabled, fragment_path: '', package: '', dropins: [], documentation: [], triggers: [], triggered_by: [], since: '', text: '', text_clipped: false,
+      override_path: '', override_settings: [], override_foreign: false, editable: true, edit_note: '', allowed: [], result: s.result, since_unix: s.since, main_pid: s.pid, protection: sim.protection ?? null, actions,
+    };
+  };
+  const apply = (h: string, action: ServiceAction) => {
+    const s = st[h];
+    if (action === 'restart') Object.assign(s, { active: 'active', sub: 'running', since: s.since + 5, pid: s.pid + 1 });
+    else if (action === 'start') Object.assign(s, { active: 'active', sub: 'running', since: s.since + 5, pid: s.pid + 1 });
+    else if (action === 'stop') Object.assign(s, { active: 'inactive', sub: 'dead' });
+    else if (action === 'reset_failed' && s.active === 'failed') Object.assign(s, { active: 'inactive', sub: 'dead' });
+    else if (action === 'enable') s.enabled = 'enabled';
+    else if (action === 'disable') s.enabled = 'disabled';
+  };
+  env.call = async (h: string, op: Operation) => {
+    const sim = sims[h];
+    if (op.op === 'read_unit') {
+      log.push(`${h} read_unit`);
+      if (sim.missing) throw { kind: 'remote', code: 'refused', message: `${op.unit} does not exist on this host` };
+      return { kind: 'unit', unit: infoOf(h, op.unit) } as Reply;
+    }
+    if (op.op === 'service_control') {
+      log.push(`${h} service_control ${op.action} ${op.unit}`);
+      snapshots.push({ host: h, record: saved() });
+      if (sim.busyWrite) throw { kind: 'remote', code: 'busy', message: 'A job is already running on this host.' };
+      if (sim.lose) {
+        if (sim.lose === 'applied') apply(h, op.action);
+        throw { kind: 'unreachable', message: 'The connection dropped.' };
+      }
+      const id = `j${++n}`;
+      const state = sim.hang ? 'running' : (sim.job ?? 'ok');
+      jobs[`${h}/${id}`] = { id, summary: `service ${op.action}`, state, started: 0, ended: null, exit: null, requested_by: 'x', note: state === 'failed' ? 'systemctl failed' : null };
+      if (state === 'ok' && !sim.noEffect) apply(h, op.action);
+      return { kind: 'accepted', job_id: id } as Reply;
+    }
+    throw new Error(`unexpected ${op.op}`);
+  };
+  return {
+    env,
+    log,
+    snapshots,
+    st,
+    clock,
+    /** Give the fake the way to read the run as the history would have it. */
+    watch(run: Run) {
+      saved = () => JSON.stringify(run);
+    },
+  };
+}
+
+const unitState = (over: Partial<UnitState> = {}): UnitState => ({ active: 'active', sub: 'running', enablement: 'enabled', result: 'success', since: 1_000, pid: 70, ...over });
+const sitems = (hosts: string[], unit: string, action: ServiceAction, before = unitState()): Item[] => hosts.map((h) => ({ host: h, name: h, ok: true, reason: '', meta: { service: { unit, action, before } } }));
+const srun = (list: Item[], unit: string, action: ServiceAction, canary = 1, parallel = 4, stopAfter = 2) =>
+  newRun('service', `${action} ${unit}`, list, clampSettings({ maxParallel: parallel, stopAfter, canary }, 'service'), 1_000_000, 'sv1', { service: { unit, action } });
+
+async function go(f: ReturnType<typeof serviceFake>, list: Item[], unit: string, action: ServiceAction, canary = 1, parallel = 4, stopAfter = 2) {
+  const run = srun(list, unit, action, canary, parallel, stopAfter);
+  f.watch(run);
+  const saves: string[] = [];
+  const h = execute(run, list, { nowMs: f.env.nowMs, work: makeWork('service', f.env, run.settings), save: (r) => saves.push(JSON.stringify(r)) });
+  await h.done;
+  return { run: h.run, saves };
+}
+
+test('a service run reads the unit, sends the one typed operation, follows the job and reads the unit again', async () => {
+  const f = serviceFake({ alice: {}, builder: {}, spare: {} });
+  const { run } = await go(f, sitems(['alice', 'builder', 'spare'], 'cups.service', 'restart'), 'cups.service', 'restart');
+  assert.equal(run.state, 'done');
+  assert.deepEqual(run.steps.map((s) => s.state), ['ok', 'ok', 'ok']);
+  for (const h of ['alice', 'builder', 'spare']) assert.deepEqual(f.log.filter((l) => l.startsWith(h)), [`${h} read_unit`, `${h} service_control restart cups.service`, `${h} read_unit`]);
+  assert.equal(run.steps[0].text, 'Restarted. cups.service is active (running), at boot: enabled.');
+  assert.equal(run.steps[0].jobId, 'j1');
+  assert.equal(run.steps[0].svc?.after?.since, 1_005, 'the state the run left is recorded');
+  assert.deepEqual(f.log.slice(0, 3), ['alice read_unit', 'alice service_control restart cups.service', 'alice read_unit'], 'the canary is worked on alone, first');
+});
+
+test('the record of what the unit was is saved before the action is sent (write-ahead)', async () => {
+  const f = serviceFake({ alice: { enabled: 'enabled' }, builder: {} });
+  const { run, saves } = await go(f, sitems(['alice', 'builder'], 'cups.service', 'disable'), 'cups.service', 'disable');
+  assert.equal(run.steps[0].state, 'ok');
+  for (const snap of f.snapshots) {
+    const rec = JSON.parse(snap.record) as Run;
+    const step = rec.steps.find((s) => s.host === snap.host)!;
+    assert.equal(step.svc?.before.enablement, 'enabled', `${snap.host}: what it was is in the saved record at the moment of the write`);
+    assert.equal(step.svc?.after, undefined, 'and the result is not claimed yet');
+    assert.equal(step.state, 'running');
+  }
+  assert.ok(saves.length >= 4);
+  assert.equal(run.steps[0].svc?.after?.enablement, 'disabled');
+});
+
+test('the state read just before the write, not the preview\'s, is what is recorded', async () => {
+  const f = serviceFake({ alice: { enabled: 'enabled' } });
+  const stale = unitState({ enablement: 'enabled-runtime' });
+  const { run } = await go(f, sitems(['alice'], 'cups.service', 'disable', stale), 'cups.service', 'disable');
+  assert.equal(run.steps[0].svc?.before.enablement, 'enabled');
+});
+
+test('a failed canary ends the run before any other server is read or touched', async () => {
+  const f = serviceFake({ alice: { job: 'failed' }, builder: {}, spare: {}, fileserver: {} });
+  const { run } = await go(f, sitems(['alice', 'builder', 'spare', 'fileserver'], 'cups.service', 'restart'), 'cups.service', 'restart');
+  assert.equal(run.state, 'breaker');
+  assert.deepEqual(run.steps.map((s) => s.state), ['failed', 'skipped', 'skipped', 'skipped']);
+  assert.match(run.steps[0].text, /The job failed: systemctl failed/);
+  assert.equal(run.steps[1].text, 'Not started: the canary failed.');
+  assert.ok(f.log.every((l) => l.startsWith('alice')), 'no other server was called at all');
+  assert.deepEqual(unfinishedHosts(run), ['alice', 'builder', 'spare', 'fileserver'], 'the failed canary and the held-back servers are what a retry picks up');
+});
+
+test('after two failures the breaker stops the servers not yet started', async () => {
+  const f = serviceFake({ a: { job: 'failed' }, b: { job: 'failed' }, c: {}, d: {}, e: {} });
+  const { run } = await go(f, sitems(['a', 'b', 'c', 'd', 'e'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 2);
+  assert.equal(run.state, 'breaker');
+  assert.deepEqual(run.steps.map((s) => s.state), ['failed', 'failed', 'skipped', 'skipped', 'skipped']);
+  assert.match(run.steps[2].text, /Not started: the run stopped after 2 failures/);
+  assert.ok(!f.log.some((l) => l.startsWith('c ') || l.startsWith('d ')), 'the held servers were not called');
+});
+
+test('a busy server is skipped, not failed, and does not feed the breaker', async () => {
+  const f = serviceFake({ a: { busyWrite: true }, b: { busyWrite: true }, c: {}, d: {} });
+  const { run } = await go(f, sitems(['a', 'b', 'c', 'd'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 2);
+  assert.equal(run.state, 'done');
+  assert.deepEqual(run.steps.map((s) => s.state), ['skipped', 'skipped', 'ok', 'ok']);
+  assert.equal(run.steps[0].text, 'Not started: a job is running on this server.');
+  assert.deepEqual(unfinishedHosts(run), ['a', 'b'], 'a retry picks the busy ones up');
+});
+
+test('a canary that is busy does not count as a failed canary', async () => {
+  const f = serviceFake({ a: { busyWrite: true }, b: {}, c: {} });
+  const { run } = await go(f, sitems(['a', 'b', 'c'], 'cups.service', 'restart'), 'cups.service', 'restart', 1);
+  assert.equal(run.state, 'done');
+  assert.deepEqual(run.steps.map((s) => s.state), ['skipped', 'ok', 'ok']);
+});
+
+test('a lost reply is never resent: the unit is read again, and what it shows decides', async () => {
+  const f = serviceFake({ alice: { lose: 'applied' }, builder: { lose: 'dropped' }, spare: { lose: 'applied' }, fileserver: { lose: 'applied', active: 'inactive', sub: 'dead' } });
+  const stopRun = await go(f, [...sitems(['alice'], 'cups.service', 'stop'), ...sitems(['builder'], 'cups.service', 'stop')], 'cups.service', 'stop', 0, 1, 0);
+  assert.equal(stopRun.run.steps[0].state, 'ok');
+  assert.equal(stopRun.run.steps[0].text, 'Applied; the reply was lost. Stopped. cups.service is inactive (dead), at boot: enabled.');
+  assert.equal(stopRun.run.steps[0].svc?.after?.active, 'inactive');
+  assert.equal(stopRun.run.steps[1].state, 'failed');
+  assert.match(stopRun.run.steps[1].text, /^Unknown result: the reply was lost and cups\.service shows no sign that it was applied/);
+  for (const h of ['alice', 'builder']) assert.equal(f.log.filter((l) => l === `${h} service_control stop cups.service`).length, 1, `${h}: sent exactly once`);
+  assert.deepEqual(f.log.filter((l) => l.startsWith('alice')), ['alice read_unit', 'alice service_control stop cups.service', 'alice read_unit']);
+  // A restart leaves a new start time or process; no sign of one is not claimed as success.
+  const g = serviceFake({ alice: { lose: 'applied' }, builder: { lose: 'dropped' } });
+  const r = await go(g, sitems(['alice', 'builder'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 0);
+  assert.deepEqual(r.run.steps.map((s) => s.state), ['ok', 'failed']);
+  assert.match(r.run.steps[0].text, /^Applied; the reply was lost\. Restarted\./);
+  assert.equal(g.log.filter((l) => l.includes('service_control')).length, 2, 'one send per server, never more');
+  // A reply lost and a unit that cannot be read afterwards is unknown, not guessed.
+  const h2 = serviceFake({ alice: { lose: 'dropped' } });
+  let reads = 0;
+  const inner = h2.env.call;
+  h2.env.call = async (h, op) => {
+    if (op.op === 'read_unit' && ++reads === 2) throw { kind: 'unreachable', message: 'No route.' };
+    return inner(h, op);
+  };
+  const u = await go(h2, sitems(['alice'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 0);
+  assert.match(u.run.steps[0].text, /^Unknown result: the reply was lost and cups\.service could not be read again/);
+  assert.equal(u.run.steps[0].state, 'failed');
+});
+
+test('a server that cannot take part is skipped with the sentence that says why, and nothing is sent to it', async () => {
+  const f = serviceFake({
+    alice: { missing: true },
+    builder: { protection: { level: 'guarded', reason: 'lifeline' } },
+    spare: { protection: { level: 'blocked', reason: 'self' } },
+    fileserver: { features: ['services/1'] },
+    laptop: { allowedOff: { action: 'restart', reason: 'masked' } },
+  });
+  const { run } = await go(f, sitems(['alice', 'builder', 'spare', 'fileserver', 'laptop'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 0);
+  assert.deepEqual(run.steps.map((s) => s.state), ['skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
+  assert.equal(run.steps[0].text, 'cups.service does not exist on this host.');
+  assert.match(run.steps[1].text, /^cups\.service is guarded\. .* A run on several servers never changes it\./);
+  assert.equal(run.steps[2].text, 'cups.service cannot be controlled from here. This is Server Overseer itself.');
+  assert.equal(run.steps[3].text, "This host's Overseer is older than this command (services/2 is missing). Update it, then try again.");
+  assert.equal(run.steps[4].text, 'cups.service is masked, so it cannot be started or enabled. Unmasking is done on the host itself.');
+  assert.ok(!f.log.some((l) => l.includes('service_control')), 'not one write');
+  assert.ok(!f.log.some((l) => l.startsWith('fileserver')), 'an older daemon is not even read');
+  assert.deepEqual(unfinishedHosts(run), [], 'none of these is retried: none would change');
+});
+
+test('a guarded unit is never restarted by a run, even when the app was told to', async () => {
+  const f = serviceFake({ alice: { protection: { level: 'guarded', reason: 'lifeline_tailscale' } } });
+  for (const a of ['restart', 'start', 'reload', 'reset_failed', 'stop', 'enable', 'disable'] as const) {
+    const { run } = await go(f, sitems(['alice'], 'tailscaled.service', a), 'tailscaled.service', a, 0, 1, 0);
+    assert.equal(run.steps[0].state, 'skipped', a);
+  }
+  assert.ok(!f.log.some((l) => l.includes('service_control')));
+});
+
+test('an invalid unit name is refused before any server is called', async () => {
+  const f = serviceFake({ alice: {} });
+  const { run } = await go(f, sitems(['alice'], 'a;b.service', 'restart'), 'a;b.service', 'restart', 0, 1, 0);
+  assert.equal(run.steps[0].state, 'failed');
+  assert.match(run.steps[0].text, /Letters, digits/);
+  assert.deepEqual(f.log, []);
+  const g = serviceFake({ alice: {} });
+  const e = await go(g, sitems(['alice'], 'cups.service', 'enable_now'), 'cups.service', 'enable_now', 0, 1, 0);
+  assert.match(e.run.steps[0].text, /not offered on several servers/);
+  assert.deepEqual(g.log, []);
+});
+
+test('a server already as asked is skipped as nothing to do', async () => {
+  const f = serviceFake({ alice: { active: 'inactive', sub: 'dead' }, builder: {} });
+  const { run } = await go(f, sitems(['alice', 'builder'], 'cups.service', 'stop', unitState()), 'cups.service', 'stop', 0, 1, 0);
+  assert.deepEqual(run.steps.map((s) => s.state), ['skipped', 'ok']);
+  assert.equal(run.steps[0].text, 'cups.service is already stopped; nothing to do.');
+  assert.ok(!f.log.some((l) => l.startsWith('alice service_control')));
+});
+
+test('the job is followed for up to ten minutes, then the run says it was left running', async () => {
+  const f = serviceFake({ alice: { hang: true } });
+  const { run } = await go(f, sitems(['alice'], 'cups.service', 'restart'), 'cups.service', 'restart', 0, 1, 0);
+  assert.equal(run.steps[0].state, 'failed');
+  assert.match(run.steps[0].text, /still running after 10 min 00 s\. It was left running/);
+  assert.ok(f.clock.ms >= 600_000 && f.clock.ms < 700_000);
+});
+
+test('a job that says ok but leaves the unit wrong fails the server with the post-condition', async () => {
+  const f = serviceFake({ alice: { noEffect: true, active: 'failed', sub: 'failed' } });
+  const { run } = await go(f, sitems(['alice'], 'cups.service', 'restart', unitState({ active: 'failed', sub: 'failed' })), 'cups.service', 'restart', 0, 1, 0);
+  assert.equal(run.steps[0].state, 'failed');
+  assert.match(run.steps[0].text, /^cups\.service is failed, at boot: enabled; expected it to be running\./);
+  assert.equal(run.steps[0].svc?.after?.active, 'failed', 'what the unit is after is recorded even when it is wrong');
+  assert.equal(inverseOf(run.steps[0].svc!), null);
+});
+
+test('undo restores only the servers still in the state the run left them in', async () => {
+  const f = serviceFake({ alice: {}, builder: {}, spare: {}, fileserver: {} });
+  const first = await go(f, sitems(['alice', 'builder', 'spare', 'fileserver'], 'cups.service', 'stop'), 'cups.service', 'stop', 0, 4, 0);
+  assert.deepEqual(first.run.steps.map((s) => s.state), ['ok', 'ok', 'ok', 'ok']);
+  // Since then: builder was started by someone, spare was masked, and fileserver is still as the run left it, as is alice.
+  Object.assign(f.st.builder, { active: 'active', sub: 'running' });
+  const undoItems: Item[] = first.run.steps.map((s) => {
+    const inv = inverseOf(s.svc!)!;
+    return { host: s.host, name: s.name, ok: true, reason: '', meta: { service: { unit: s.svc!.unit, action: inv.action, before: s.svc!.after!, holds: inv.holds } } };
+  });
+  f.log.length = 0;
+  const undo = await go(f, undoItems, 'cups.service', 'start', 0, 4, 0);
+  const text = (h: string) => undo.run.steps.find((s) => s.host === h)!;
+  assert.equal(text('alice').state, 'ok');
+  assert.match(text('alice').text, /^Restored\. Started\. cups\.service is active/);
+  assert.equal(text('fileserver').state, 'ok');
+  assert.equal(text('builder').state, 'skipped');
+  assert.equal(text('builder').text, 'Already as before the run; nothing to do.');
+  assert.deepEqual(f.log.filter((l) => l.includes('service_control')).sort(), ['alice service_control start cups.service', 'fileserver service_control start cups.service', 'spare service_control start cups.service']);
+  // A boot setting that moved on is left alone.
+  const g = serviceFake({ alice: { enabled: 'enabled' }, builder: { enabled: 'enabled' } });
+  const dis = await go(g, sitems(['alice', 'builder'], 'cups.service', 'disable'), 'cups.service', 'disable', 0, 2, 0);
+  g.st.builder.enabled = 'masked';
+  const items2: Item[] = dis.run.steps.map((s) => {
+    const inv = inverseOf(s.svc!)!;
+    return { host: s.host, name: s.name, ok: true, reason: '', meta: { service: { unit: s.svc!.unit, action: inv.action, before: s.svc!.after!, holds: inv.holds } } };
+  });
+  g.log.length = 0;
+  const u2 = await go(g, items2, 'cups.service', 'enable', 0, 2, 0);
+  assert.equal(u2.run.steps[0].state, 'ok');
+  assert.equal(u2.run.steps[1].state, 'skipped');
+  assert.equal(u2.run.steps[1].text, 'Moved on: it was changed after the run, so it was left as it is.');
+  assert.deepEqual(g.log.filter((l) => l.includes('service_control')), ['alice service_control enable cups.service']);
+  assert.equal(g.st.alice.enabled, 'enabled');
+});
+
+test('retry takes the failed and the held-back servers, and not the ones that simply had nothing to do', async () => {
+  const f = serviceFake({ a: {}, e: { features: ['services/1'] }, b: { job: 'failed', active: 'inactive', sub: 'dead' }, c: { active: 'inactive', sub: 'dead' }, d: { active: 'inactive', sub: 'dead' } });
+  const { run } = await go(f, sitems(['a', 'e', 'b', 'c', 'd'], 'cups.service', 'start'), 'cups.service', 'start', 0, 1, 1);
+  assert.deepEqual(run.steps.map((s) => s.state), ['skipped', 'skipped', 'failed', 'skipped', 'skipped']);
+  assert.equal(run.steps[0].text, 'cups.service is already running; nothing to do.');
+  assert.match(run.steps[1].text, /is older than this command/);
+  assert.match(run.steps[3].text, /^Not started: the run stopped after 1 failure/);
+  assert.deepEqual(unfinishedHosts(run), ['b', 'c', 'd'], 'the failed and the held-back; not "already running", not the older daemon');
+});
+
+test('a worker with nothing to do and no unit state to record says so and changes nothing', async () => {
+  const f = serviceFake({ alice: {} });
+  const { run } = await go(f, [{ host: 'alice', name: 'alice', ok: true, reason: '' }], 'cups.service', 'restart', 0, 1, 0);
+  assert.equal(run.steps[0].state, 'failed');
+  assert.match(run.steps[0].text, /nothing to do for this server, so nothing was changed/);
+  assert.deepEqual(f.log, []);
+  assert.deepEqual(stateOf({ active: 'a', sub: 'b', enabled: 'c' } as never), { active: 'a', sub: 'b', enablement: 'c', result: '', since: null, pid: null });
 });

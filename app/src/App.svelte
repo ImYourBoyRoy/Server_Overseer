@@ -9,6 +9,8 @@
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import CopySettingsDialog from './lib/CopySettingsDialog.svelte';
   import { copyDialog } from './lib/copydialog.svelte.ts';
+  import ServiceBulkDialog from './lib/ServiceBulkDialog.svelte';
+  import { serviceDialog } from './lib/servicedialog.svelte.ts';
   import FleetDashboard from './lib/FleetDashboard.svelte';
   import NetTestPage from './lib/NetTestPage.svelte';
   import HostCard from './lib/HostCard.svelte';
@@ -219,6 +221,12 @@
 {#if copyDialog.request}
   {#key copyDialog.request}
     <CopySettingsDialog request={copyDialog.request} {hosts} {statuses} onprobe={probeById} onclose={() => copyDialog.close()} />
+  {/key}
+{/if}
+
+{#if serviceDialog.request}
+  {#key serviceDialog.request}
+    <ServiceBulkDialog request={serviceDialog.request} {hosts} {statuses} onprobe={probeById} onclose={() => serviceDialog.close()} />
   {/key}
 {/if}
 

@@ -548,6 +548,44 @@ export const serviceEnableNow = (host: string, unit: string, send: Send = daemon
 export const serviceDisable = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'disable', send);
 export const serviceDisableNow = (host: string, unit: string, send: Send = daemonCall) => change(host, unit, 'disable_now', send);
 
+// ---- fleet bulk (S4) ---------------------------------------------------------------------------------
+
+/** The actions a run on several servers offers straight away. `restart` comes first: it is what people mean. */
+export const BULK_ROUTINE: ServiceAction[] = ['restart', 'start', 'reload', 'reset_failed'];
+
+/** The actions that stay behind a second, explicit tick (and a typed phrase): they take something away until someone puts it back. */
+export const BULK_SECOND_TICK: ServiceAction[] = ['stop', 'disable', 'enable'];
+
+/** Every action a fleet run can ask for. The `--now` forms are not offered in bulk. */
+export const BULK_ACTIONS: ServiceAction[] = [...BULK_ROUTINE, ...BULK_SECOND_TICK];
+
+/**
+ * What is wrong with a unit name as typed, or empty. The same rule as the daemon's `ControllableUnit` (a service, timer, socket or
+ * path name of at most 256 characters from `A-Z a-z 0-9 : _ . - @ \`, not starting with a dash), checked here so nothing is sent
+ * to any host for a name it would refuse.
+ */
+export function unitNameProblem(name: string): string {
+  if (!name) return 'Type the name of a unit, such as cups.service.';
+  if (name.length > 256) return 'At most 256 characters.';
+  if (name.startsWith('-')) return 'A unit name cannot start with a dash.';
+  if (!/^[A-Za-z0-9:_.\-@\\]+$/.test(name)) return 'Letters, digits and : _ . - @ \\ only, with no spaces.';
+  const stem = ['.service', '.timer', '.socket', '.path'].find((suffix) => name.endsWith(suffix));
+  if (!stem) return 'End the name with .service, .timer, .socket or .path.';
+  if (name.length === stem.length) return 'Put a name in front of the ending, such as cups.service.';
+  return '';
+}
+
+/**
+ * `service bulk`: the one typed request a fleet run repeats on each server it takes part in. It throws, with the sentence the
+ * dialog shows, for a name the daemon would refuse or an action a fleet run does not offer, so nothing is sent for either.
+ */
+export function serviceBulk(unit: string, action: ServiceAction): Operation {
+  const problem = unitNameProblem(unit);
+  if (problem) throw new Error(problem);
+  if (!BULK_ACTIONS.includes(action)) throw new Error(`${label(action)} is not offered on several servers at once. Do it on one server.`);
+  return buildOp(unit, action);
+}
+
 // ---- override files (S3) -----------------------------------------------------------------------------
 
 /** The typed operation that saves these settings as the unit's override file. Nothing restarts. */
