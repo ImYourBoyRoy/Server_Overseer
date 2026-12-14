@@ -409,18 +409,18 @@ async fn account_assign(state: tauri::State<'_, Daemons>, host: String, ssh: Opt
     Ok(())
 }
 
+/// The saved sudo password for a server, read from the keyring off the UI thread. It stays in this process.
+async fn saved_secret(host: &inventory::Host) -> Result<Arc<Secret>, String> {
+    let id = host.id.clone();
+    let user = host.user.clone();
+    Ok(Arc::new(with_vault(move |v| accounts::sudo_secret(v, &id, &user)).await?))
+}
+
 /// Check that the saved sudo password for a server works, without changing anything there.
 #[tauri::command]
 async fn sudo_check(id: String) -> Result<(), String> {
     let host = remote_host(&id)?;
-    let secret = std::sync::Arc::new(
-        with_vault({
-            let id = id.clone();
-            let user = host.user.clone();
-            move |v| accounts::sudo_secret(v, &id, &user)
-        })
-        .await?,
-    );
+    let secret = saved_secret(&host).await?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
     let quiet: installer::Sink = Arc::new(|_| {});
     installer::require_sudo(&host.user, &route, &secret, &quiet).await
@@ -431,14 +431,7 @@ async fn sudo_check(id: String) -> Result<(), String> {
 #[tauri::command]
 async fn install_daemon_saved(app: AppHandle, state: tauri::State<'_, Daemons>, id: String, opts: InstallOptions) -> Result<(), String> {
     let host = remote_host(&id)?;
-    let secret = Arc::new(
-        with_vault({
-            let id = id.clone();
-            let user = host.user.clone();
-            move |v| accounts::sudo_secret(v, &id, &user)
-        })
-        .await?,
-    );
+    let secret = saved_secret(&host).await?;
     let (bundle, note) = installer::locate_verified_bundle().await?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
     let sink = sink_for(app, id.clone());
@@ -459,6 +452,23 @@ async fn uninstall_daemon(
 ) -> Result<(), String> {
     let secret = Arc::new(Secret::new(sudo_password));
     let host = remote_host(&id)?;
+    let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
+    let result = installer::uninstall_on(&host.user, &route, purge, remove_account, secret, sink_for(app, id.clone())).await;
+    state.forget(&id).await;
+    result
+}
+
+/// Remove the daemon with the saved sudo password, as `uninstall_daemon` does with a typed one.
+#[tauri::command]
+async fn uninstall_daemon_saved(
+    app: AppHandle,
+    state: tauri::State<'_, Daemons>,
+    id: String,
+    purge: bool,
+    remove_account: bool,
+) -> Result<(), String> {
+    let host = remote_host(&id)?;
+    let secret = saved_secret(&host).await?;
     let route = installer::pick_route(&host).await.map_err(|e| e.message)?;
     let result = installer::uninstall_on(&host.user, &route, purge, remove_account, secret, sink_for(app, id.clone())).await;
     state.forget(&id).await;
@@ -624,7 +634,8 @@ pub fn run() {
             account_delete,
             account_assign,
             sudo_check,
-            install_daemon_saved
+            install_daemon_saved,
+            uninstall_daemon_saved
         ])
         .run(tauri::generate_context!())
         .expect("error while running Server Overseer");

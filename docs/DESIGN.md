@@ -119,8 +119,10 @@ passkey ceremonies, cookies or web accounts.
 - **Any device can add servers** (section 11), with the device's own SSH credentials.
 - **Lost every device:** a **recovery key** generated at first setup and shown once (store it in a
   password manager) authorises a new device. Last resort is SSH plus sudo on the host.
-- **The sudo password** is used only (a) typed into a terminal for the local CLI and (b) once, in the
-  device manager's SSH install, held in memory, never stored or logged. It is never sent to the daemon,
+- **The sudo password** is used only (a) typed into a terminal for the local CLI and (b) in the
+  device manager's SSH install, update or uninstall: typed once and held in memory, or (the owner's opt-in,
+  2026-11-30) read from the system keyring where the Accounts page saved it, so no server needs it typed.
+  It is never stored in a file or logged, never returned to the window, and never sent to the daemon,
   the MCP server or any API.
 - A stolen phone is not a shell on the servers: its key signs only the typed operations, and any other
   enrolled device revokes it everywhere.

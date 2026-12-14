@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { messageOf } from './bulkrun.ts';
-  import { bundleInfo, connectionFindKey, connectionSave, daemonCall, discoverServers, installDaemon, listSshKeys, localUser, pinHostKey, probeHost, registryAdd, scanHostKeys } from './api.ts';
+  import { bundleInfo, connectionFindKey, connectionSave, daemonCall, discoverServers, installDaemon, installDaemonSaved, listSshKeys, localUser, pinHostKey, probeHost, registryAdd, scanHostKeys } from './api.ts';
   import SudoDialog from './SudoDialog.svelte';
   import { validAccountName } from './derive.ts';
   import type { AccountChoice, BundleInfo, Candidate, Discovery, HostKeyScan, HostStatus, SshKey, StoredAddress } from './types.ts';
@@ -237,10 +237,11 @@
     step = 4;
   }
 
-  async function runInstall(password: string) {
+  async function runInstall(password: string | null) {
     const account: AccountChoice =
       acctMode === 'create' ? { mode: 'create', name: acctName.trim() } : acctMode === 'keep' ? { mode: 'keep' } : { mode: 'existing', user: (acctMode === 'signin' ? signInUser : acctOther).trim() };
-    await installDaemon(hostId, { account, install_policy: installPolicy, allow_users: names(allowUsers), allow_groups: names(allowGroups) }, password);
+    const opts = { account, install_policy: installPolicy, allow_users: names(allowUsers), allow_groups: names(allowGroups) };
+    await (password === null ? installDaemonSaved(hostId, opts) : installDaemon(hostId, opts, password));
     const r = await daemonCall(hostId, { op: 'status' });
     verified = r.kind === 'status' ? `The daemon ${r.status.daemon_version} is answering on ${r.status.host}${r.status.account ? `, running as ${r.status.account.user}` : ''}.` : 'Installed.';
   }

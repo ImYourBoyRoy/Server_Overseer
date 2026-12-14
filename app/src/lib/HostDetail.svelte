@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { registryRemove, rulesAll, uninstallDaemon } from './api.ts';
+  import { registryRemove, rulesAll, uninstallDaemon, uninstallDaemonSaved } from './api.ts';
   import RulesTab from './RulesTab.svelte';
   import ActivityTab from './ActivityTab.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -234,7 +234,7 @@
   {#if removeError}<p class="banner tone-warn">{removeError}</p>{/if}
 </ConfirmDialog>
 
-<SudoDialog open={uninstallOpen} hostId={host.id} title="Uninstall the daemon from {host.name}" runLabel="Uninstall" run={(pw) => uninstallDaemon(host.id, purge || removeAccount, removeAccount && removal.offer, pw)} ondone={() => { uninstallOpen = false; removeAccount = false; void view.refreshAll(); onrefresh(); }} oncancel={() => (uninstallOpen = false)}>
+<SudoDialog open={uninstallOpen} hostId={host.id} title="Uninstall the daemon from {host.name}" runLabel="Uninstall" run={(pw) => (pw === null ? uninstallDaemonSaved(host.id, purge || removeAccount, removeAccount && removal.offer) : uninstallDaemon(host.id, purge || removeAccount, removeAccount && removal.offer, pw))} ondone={() => { uninstallOpen = false; removeAccount = false; void view.refreshAll(); onrefresh(); }} oncancel={() => (uninstallOpen = false)}>
   <p>Stops and removes the Overseer daemon and its programs from <b>{host.name}</b>. It does not touch update-clean or its policy.</p>
   <label class="host-check"><input type="checkbox" bind:checked={purge} disabled={removeAccount} /> Also delete the job history and audit log</label>
   {#if removal.offer}

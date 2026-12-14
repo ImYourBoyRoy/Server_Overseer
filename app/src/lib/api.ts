@@ -87,6 +87,8 @@ export const accountAssign = (host: string, ssh: string | null, sudo: string | n
 export const sudoCheck = (id: string) => invoke<void>('sudo_check', { id });
 /** Install or update the daemon using the saved sudo password; it never leaves the backend. */
 export const installDaemonSaved = (id: string, opts: InstallOptions) => invoke<void>('install_daemon_saved', { id, opts });
+/** Remove the daemon using the saved sudo password; it never leaves the backend. */
+export const uninstallDaemonSaved = (id: string, purge: boolean, removeAccount: boolean) => invoke<void>('uninstall_daemon_saved', { id, purge, removeAccount });
 
 export function onInstallProgress(handler: (p: InstallProgress) => void): Promise<() => void> {
   return listen<InstallProgress>('install-progress', (e) => handler(e.payload));

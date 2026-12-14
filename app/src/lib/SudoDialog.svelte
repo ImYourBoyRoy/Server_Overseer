@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onInstallProgress } from './api.ts';
+  import { accountsBook, onInstallProgress } from './api.ts';
   import type { Snippet } from 'svelte';
 
-  // A dialog that runs one privileged job on a host: asks for the sudo password, shows the live log, and
-  // clears the password the moment the job is started. The password is never kept in app state afterwards.
+  // A dialog that runs one privileged job on a host and shows the live log. When the server has a sudo account
+  // with a password saved in the system keyring, that is used and nothing is typed: `run(null)` asks the backend
+  // to take it from the keyring, and it never comes to this window. Otherwise (or when the person prefers) it asks
+  // for the password and clears it the moment the job starts; it is never kept in app state afterwards.
   let {
     open,
     hostId,
@@ -18,7 +20,8 @@
     hostId: string;
     title: string;
     runLabel: string;
-    run: (password: string) => Promise<void>;
+    /** `null` means: use the saved password from the keyring. */
+    run: (password: string | null) => Promise<void>;
     ondone: () => void;
     oncancel: () => void;
     children?: Snippet;
@@ -33,6 +36,30 @@
   let phase = $state<'ready' | 'running' | 'ok' | 'failed'>('ready');
   let error = $state('');
   let logEl = $state<HTMLTextAreaElement>();
+  /** The saved sudo account for this server, when it has a password in the keyring. */
+  let saved = $state<{ label: string; username: string } | null>(null);
+  let useSaved = $state(false);
+  let ranSaved = $state(false);
+
+  // Look up (without touching the keyring) whether this server has a saved sudo password, each time it opens.
+  $effect(() => {
+    if (!open || !hostId) return;
+    let live = true;
+    accountsBook()
+      .then((book) => {
+        if (!live) return;
+        const id = book.assign[hostId]?.sudo;
+        const acct = id ? book.accounts.find((a) => a.id === id) : undefined;
+        saved = book.vault_ok && acct?.has_password ? { label: acct.label, username: acct.username } : null;
+        useSaved = saved !== null;
+      })
+      .catch(() => {
+        if (live) saved = null;
+      });
+    return () => {
+      live = false;
+    };
+  });
 
   $effect(() => {
     if (!dialog) return;
@@ -58,8 +85,9 @@
   });
 
   async function start() {
-    const pw = password;
+    const pw = useSaved && saved ? null : password;
     password = ''; // gone from the form the instant the job starts
+    ranSaved = pw === null;
     phase = 'running';
     error = '';
     lines = [];
@@ -70,6 +98,14 @@
       phase = 'failed';
       error = String(e);
     }
+  }
+
+  /** After the saved password failed: let the person type it instead, without closing the dialog. */
+  function typeInstead() {
+    useSaved = false;
+    phase = 'ready';
+    error = '';
+    lines = [];
   }
 
   function close() {
@@ -88,7 +124,17 @@
   <h3 class="dialog-title" id="sudo-title-{uid}">{title}</h3>
   {#if children && phase === 'ready'}<div class="sudo-body">{@render children()}</div>{/if}
 
-  {#if phase === 'ready'}
+  {#if phase === 'ready' && useSaved && saved}
+    <form onsubmit={(e) => { e.preventDefault(); void start(); }}>
+      <p class="sudo-saved">Uses the saved sudo password of <b>{saved.label}</b> ({saved.username}) from your system keyring. Nothing to type.</p>
+      <p class="muted small">It goes from the keyring to <code>sudo</code> on the server, over SSH, and never comes to this window.</p>
+      <div class="btn-row end">
+        <button type="button" class="btn-link" onclick={() => (useSaved = false)}>Type a password instead</button>
+        <button type="button" class="btn btn-secondary" onclick={close}>Cancel</button>
+        <button class="btn" type="submit">{runLabel}</button>
+      </div>
+    </form>
+  {:else if phase === 'ready'}
     <form onsubmit={(e) => { e.preventDefault(); if (password) void start(); }}>
       <label class="field field-flush">
         Sudo password for the account the app signs in with
@@ -96,6 +142,7 @@
       </label>
       <p class="muted small">It is sent only to <code>sudo</code> on the server, over SSH, as the very first thing. It is not saved, not logged, and cleared from this form as soon as you press the button.</p>
       <div class="btn-row end">
+        {#if saved}<button type="button" class="btn-link" onclick={() => (useSaved = true)}>Use the saved password</button>{/if}
         <button type="button" class="btn btn-secondary" onclick={close}>Cancel</button>
         <button class="btn" type="submit" disabled={!password}>{runLabel}</button>
       </div>
@@ -105,6 +152,7 @@
     {#if phase === 'failed'}<p class="banner tone-down" role="alert">{error}</p>{/if}
     {#if phase === 'ok'}<p class="banner tone-ok" role="status">Done.</p>{/if}
     <div class="btn-row end">
+      {#if phase === 'failed' && ranSaved}<button type="button" class="btn btn-secondary" onclick={typeInstead}>Type the password instead</button>{/if}
       <button class="btn" type="button" onclick={close} disabled={phase === 'running'}>{phase === 'running' ? 'Working…' : 'Close'}</button>
     </div>
   {/if}

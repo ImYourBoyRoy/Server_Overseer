@@ -102,8 +102,10 @@ for a password, and the UI can only probe ids that exist in the inventory.
   [`../docs/NET_TESTS.md`](../docs/NET_TESTS.md).
 - **Add server (device manager):** name, SSH user, up to 8 addresses, key; confirm the host-key fingerprint; a
   read-only connection check; then install the daemon over SSH. Servers added here live in
-  `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. The sudo password is typed
-  once, sent only to `sudo` on the server on stdin, never stored or logged (tested with a recording stand-in
+  `~/.config/overseer/hosts.yaml`; Server_Manager's inventory is never written. When the server has a sudo
+  account with a saved password (Accounts), installing, updating and uninstalling use it and nothing is typed;
+  "Type a password instead" is one click away, and offered again if the saved one fails. A typed password is
+  used once, sent only to `sudo` on the server on stdin, never stored or logged (tested with a recording stand-in
   for ssh that checks where the password goes). Uninstall and "Remove from Overseer" are there too.
 - **Services (needs the daemon, S0 to S5 of `docs/SERVICES_MANAGER.md`, checked against a mock only, not on a real host):** the
   Services tab lists every service, timer, socket and path (search, state chips with counts, Needs restart / Has override /
