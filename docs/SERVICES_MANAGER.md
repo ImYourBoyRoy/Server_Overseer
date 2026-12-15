@@ -1,7 +1,7 @@
 # ./docs/SERVICES_MANAGER.md
 # Service manager: one vocabulary across the app, the CLI and MCP (design)
 
-Status: **S0 to S5 built 2026-12-10 to 2026-12-14, against fakes only.** S4 (fleet bulk, section 13.1) and the S5 closeout were built 2026-12-14; see "13.1 as built" for the deviations. **Unproven:** nothing here has run on a real host or fleet; the guarded restart of ssh and tailscaled and the bulk run have only run against scripted fakes, the dialog was looked at in a throwaway mock window (dark at 800 px, light at 390 px, a keyboard pass) and not driven by a person, the Services-tab entry ("Do this on other servers...") was checked by type-checking only, and a rehearsal on a disposable guest (H3) is still to do. The proposal was written 2026-12-08 by a
+Status: **S0 to S5 built 2026-12-10 to 2026-12-14, against fakes; the CLI path was rehearsed once on one real lab host on 2026-12-15 (below).** S4 (fleet bulk, section 13.1) and the S5 closeout were built 2026-12-14; see "13.1 as built" for the deviations. **Proven once on one real lab host (2026-12-15, owner-authorised, over the CLI):** `service list`, `service show` (read-only), an ordinary `restart` of `cron.service` (new process, active, read-back agreed) and a guarded `restart` of `ssh.service` with `--yes` (preflight, rescue timer armed, restart in under a second, timer cancelled; the host journal shows the order and nothing was left armed). **Unproven:** the guarded restart of `tailscaled`, a failed or slow guarded restart (the rescue timer firing), stop, enable, disable and overrides on a real host, the bulk run and every app screen on a real fleet; the bulk run has only run against scripted fakes, the dialog was looked at in a throwaway mock window (dark at 800 px, light at 390 px, a keyboard pass) and not driven by a person, the Services-tab entry ("Do this on other servers...") was checked by type-checking only, and a rehearsal on a disposable guest (H3) is still to do. The proposal was written 2026-12-08 by a
 design agent without changing code. Built: the parity skeleton (capability table, wording table with reason ids, generated snapshot
 `app/src/lib/generated/service-table.json`, the parity tests of section 12), protection v2 (`resolve_protection` with its fuzz
 tests), the S0 reads (`ListUnits`, the extended `ReadUnit`, `ReadJournal`), the S1 actions (start, restart, reload, reset-failed),
@@ -11,9 +11,9 @@ verified one, `resume_service_guards` at executor start), the approval classes `
 (`Policy.services.protect`, `overseer service protect list|add|remove`, the Rules-tab card), `RestartServices []` classification, and
 override editing on every surface (`overseer service override set|remove`, the MCP tools `request_set_override` and
 `request_remove_override`, the drawer's Settings tab with the shared wording; agents are refused `infinity` start and stop timeouts).
-`StatusInfo.features` carries `services/1`, `services/2` and `services/3`. **Nothing ran on a real host**: every test uses the fake
-`systemctl`, `journalctl`, `docker`, `sshd`, `systemd-run` and a fixture `/proc`; the guarded restart has never run on a real machine and
-must be rehearsed on a disposable guest first (section 18, H3). No window was driven by a person (the changed app screens were looked at
+`StatusInfo.features` carries `services/1`, `services/2` and `services/3`. **Only the one CLI rehearsal above ran on a real host**: every test uses the fake
+`systemctl`, `journalctl`, `docker`, `sshd`, `systemd-run` and a fixture `/proc`; the guarded restart of ssh ran once on a real lab host (2026-12-15) and the
+failure paths (a restart that does not come back, so the rescue timer fires) must still be rehearsed on a disposable guest (section 18, H3). No window was driven by a person (the changed app screens were looked at
 in the built-in browser against a throwaway mock backend). Owner decisions of 2026-12-10 that this build follows: ssh* and
 tailscaled may be restarted with the guard; **no typed confirmation phrase anywhere for services** (CLI `--yes`, the app's plain
 confirm dialog, an MCP request waits for a person); three approval classes (`restart`, `service`, `critical`, the last with no auto
