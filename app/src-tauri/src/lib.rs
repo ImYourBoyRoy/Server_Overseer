@@ -30,43 +30,49 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
+/// Run blocking work (SQLite, files) off the thread that serves the window. Tauri runs a plain `fn` command on the main
+/// thread, so a command that waits on the database lock or copies a file would freeze the window while it waited.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
 /// Past bulk runs, newest first (a run saved as running is reported as interrupted).
 #[tauri::command]
-fn history_load() -> Result<Vec<serde_json::Value>, String> {
-    bulkstate::history_load()
+async fn history_load() -> Result<Vec<serde_json::Value>, String> {
+    blocking(bulkstate::history_load).await
 }
 
 /// Add or replace one bulk run record. The window saves a run as it progresses.
 #[tauri::command]
-fn history_save(run: serde_json::Value) -> Result<(), String> {
-    bulkstate::history_save(run)
+async fn history_save(run: serde_json::Value) -> Result<(), String> {
+    blocking(move || bulkstate::history_save(run)).await
 }
 
 #[tauri::command]
-fn history_clear() -> Result<(), String> {
-    bulkstate::history_clear()
+async fn history_clear() -> Result<(), String> {
+    blocking(bulkstate::history_clear).await
 }
 
 /// Which servers are left out of bulk actions, and the limits chosen for each kind of run.
 #[tauri::command]
-fn bulk_prefs() -> Result<bulkstate::Prefs, String> {
-    bulkstate::prefs_load()
+async fn bulk_prefs() -> Result<bulkstate::Prefs, String> {
+    blocking(bulkstate::prefs_load).await
 }
 
 #[tauri::command]
-fn bulk_set_excluded(id: String, excluded: bool) -> Result<bulkstate::Prefs, String> {
-    bulkstate::set_excluded(&id, excluded)
+async fn bulk_set_excluded(id: String, excluded: bool) -> Result<bulkstate::Prefs, String> {
+    blocking(move || bulkstate::set_excluded(&id, excluded)).await
 }
 
 #[tauri::command]
-fn bulk_set_limits(kind: String, limits: bulkstate::Limits) -> Result<bulkstate::Prefs, String> {
-    bulkstate::set_limits(&kind, limits)
+async fn bulk_set_limits(kind: String, limits: bulkstate::Limits) -> Result<bulkstate::Prefs, String> {
+    blocking(move || bulkstate::set_limits(&kind, limits)).await
 }
 
 /// Copy the app's own settings (not passwords) to a private backup folder and say where it is.
 #[tauri::command]
-fn settings_backup() -> Result<String, String> {
-    bulkstate::backup()
+async fn settings_backup() -> Result<String, String> {
+    blocking(bulkstate::backup).await
 }
 
 fn now_secs() -> u64 {
@@ -183,7 +189,12 @@ async fn probe_host(id: String) -> Result<HostStatus, String> {
     let fleet = inventory::load();
     let host = fleet.hosts.into_iter().find(|h| h.id == id).ok_or_else(|| format!("unknown host {id:?}"))?;
     let status = probe::probe_host(&host).await;
-    store::observe::probe(&host.id, &status);
+    // Recording what was seen is a database write; a failure to record never fails the probe.
+    let status = blocking(move || {
+        store::observe::probe(&host.id, &status);
+        Ok(status)
+    })
+    .await?;
     Ok(status)
 }
 
@@ -192,7 +203,10 @@ async fn probe_host(id: String) -> Result<HostStatus, String> {
 #[tauri::command]
 async fn daemon_call(state: tauri::State<'_, Daemons>, id: String, op: Operation) -> Result<Reply, CallFailure> {
     let reply = state.call(&id, op).await?;
-    store::observe::reply(&id, &reply);
+    // Recorded off the async workers and awaited, so the window reads it back after the call returns; a failure to record
+    // never fails the call.
+    let seen = reply.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || store::observe::reply(&id, &seen)).await;
     Ok(reply)
 }
 
@@ -200,55 +214,61 @@ async fn daemon_call(state: tauri::State<'_, Daemons>, id: String, op: Operation
 
 /// Where the database is, how large, and how much of each kind it holds.
 #[tauri::command]
-fn store_info() -> Result<store::Info, String> {
-    store::with(|db| db.info())
+async fn store_info() -> Result<store::Info, String> {
+    blocking(|| store::with(|db| db.info())).await
 }
 
 /// Empty one kind of stored history: `runs`, `nettests`, `samples` or `versions`.
 #[tauri::command]
-fn store_clear(category: String) -> Result<store::Info, String> {
-    store::with(|db| {
-        db.clear(&category)?;
-        db.info()
+async fn store_clear(category: String) -> Result<store::Info, String> {
+    blocking(move || {
+        store::with(|db| {
+            db.clear(&category)?;
+            db.info()
+        })
     })
+    .await
 }
 
 /// Forget one server's trend and configuration versions (nothing on the server changes).
 #[tauri::command]
-fn store_forget_host(id: String) -> Result<store::Info, String> {
-    store::with(|db| {
-        db.forget_host(&id)?;
-        db.info()
+async fn store_forget_host(id: String) -> Result<store::Info, String> {
+    blocking(move || {
+        store::with(|db| {
+            db.forget_host(&id)?;
+            db.info()
+        })
     })
+    .await
 }
 
 /// One server's configuration versions as this app saw them, newest first, each with the one before it.
 #[tauri::command]
-fn config_versions(id: String, kind: Option<String>, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
+async fn config_versions(id: String, kind: Option<String>, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
     if let Some(k) = &kind
         && !store::KINDS.contains(&k.as_str())
     {
         return Err(format!("unknown kind of configuration {k:?}"));
     }
-    store::with(|db| db.versions(&id, kind.as_deref(), limit.unwrap_or(50) as usize))
+    blocking(move || store::with(|db| db.versions(&id, kind.as_deref(), limit.unwrap_or(50) as usize))).await
 }
 
 /// What changed on any server since `since` (epoch seconds), newest first.
 #[tauri::command]
-fn fleet_changes(since: i64, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
-    store::with(|db| db.changes_since(since, limit.unwrap_or(100) as usize))
+async fn fleet_changes(since: i64, limit: Option<u32>) -> Result<Vec<store::Version>, String> {
+    blocking(move || store::with(|db| db.changes_since(since, limit.unwrap_or(100) as usize))).await
 }
 
 /// A server's disk, memory and load trend, oldest first.
 #[tauri::command]
-fn trend_samples(id: String, limit: Option<u32>) -> Result<Vec<store::Sample>, String> {
-    store::with(|db| db.samples(&id, limit.unwrap_or(300) as usize))
+async fn trend_samples(id: String, limit: Option<u32>) -> Result<Vec<store::Sample>, String> {
+    blocking(move || store::with(|db| db.samples(&id, limit.unwrap_or(300) as usize))).await
 }
 
 /// Bring in trend samples the window kept in its own storage before the database existed.
 #[tauri::command]
-fn trend_import(id: String, samples: Vec<store::Sample>) -> Result<usize, String> {
-    store::with(|db| db.import_samples(&id, &samples))
+async fn trend_import(id: String, samples: Vec<store::Sample>) -> Result<usize, String> {
+    blocking(move || store::with(|db| db.import_samples(&id, &samples))).await
 }
 
 /// Which of these units the executor will refuse to control (blocked or guarded) or wants a warning for (warn). It is the
@@ -531,8 +551,8 @@ async fn nettest_iperf(request: nettest::IperfRequest) -> Result<nettest::IperfR
 
 /// The last results of the network tests, oldest first.
 #[tauri::command]
-fn nettest_history() -> Result<Vec<nettest::Record>, String> {
-    nettest::history()
+async fn nettest_history() -> Result<Vec<nettest::Record>, String> {
+    blocking(nettest::history).await
 }
 
 /// Every host's saved busy rules (hosts with none use the defaults the window shows).
