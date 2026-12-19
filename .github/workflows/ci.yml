@@ -21,7 +21,7 @@ jobs:
     name: privacy scan (generic checks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Your own private terms are not in the repository, so only the generic checks run here:
       # private keys, token shapes, home-directory paths and MAC addresses.
       - run: scripts/check-private.sh
@@ -30,7 +30,7 @@ jobs:
     name: daemon workspace (fmt, clippy, tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -45,7 +45,7 @@ jobs:
     name: desktop app (frontend + Tauri backend)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -58,11 +58,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.23.0
           package_json_file: app/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
       - name: Frontend
@@ -83,7 +83,7 @@ jobs:
     name: dependency audit (cargo deny, pnpm audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Vulnerabilities, yanked crates, licenses outside deny.toml and unknown registries fail this job.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -93,11 +93,11 @@ jobs:
         with:
           manifest-path: app/src-tauri/Cargo.toml
           command: check
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.23.0
           package_json_file: app/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
       # Production dependencies only: the build tools are not shipped.
