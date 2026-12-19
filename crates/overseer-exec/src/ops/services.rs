@@ -178,7 +178,20 @@ fn since_from(monotonic_usec: &str, uptime_secs: Option<f64>, now: u64) -> Optio
 
 // ---- reading the journal -------------------------------------------------------------------------------------------
 
-const SECRET_KEYS: [&str; 7] = ["password", "passwd", "token", "secret", "api key", "authorization", "bearer"];
+const SECRET_KEYS: [&str; 12] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "token",
+    "secret",
+    "api key",
+    "api_key",
+    "api-key",
+    "apikey",
+    "private key",
+    "authorization",
+    "bearer",
+];
 
 /// Replace the value after `password=`, `token:`, `secret=`, `Authorization:` and the like with `[redacted]`. A heuristic, and
 /// the documentation says so: it catches the usual `key=value` and `key: value` shapes, not a secret printed on its own.
@@ -209,12 +222,23 @@ fn redact(text: &str) -> String {
             i = j;
             continue;
         }
-        while k < bytes.len() && matches!(bytes[k], b' ' | b'"' | b'\'') {
+        while k < bytes.len() && bytes[k] == b' ' {
+            k += 1;
+        }
+        // A quoted value runs to its closing quote, so `passphrase="two words"` is redacted whole.
+        let quote = bytes.get(k).copied().filter(|b| matches!(b, b'"' | b'\''));
+        if quote.is_some() {
             k += 1;
         }
         let through_end = *key == "authorization";
         let mut end = k;
-        while end < bytes.len() && (through_end || !matches!(bytes[end], b' ' | b',' | b';' | b'"' | b'\'' | b'&')) {
+        while end < bytes.len()
+            && (through_end
+                || match quote {
+                    Some(q) => bytes[end] != q,
+                    None => !matches!(bytes[end], b' ' | b',' | b';' | b'"' | b'\'' | b'&'),
+                })
+        {
             end += 1;
         }
         if end == k {
@@ -480,7 +504,7 @@ impl Executor {
         guarded: bool,
     ) -> Result<ManagerPlan, Failure> {
         let mut docker_stop_secs = None;
-        if disruptive && !matches!(action, ServiceAction::DisableNow) || action == ServiceAction::DisableNow {
+        if disruptive {
             let policy = self.fleet_policy().await?;
             let graceful = super::restart::Graceful::from_policy(&policy);
             let docker_goes_down = super::restart::DOCKER_UNITS.contains(&seen.id.as_str()) || super::restart::DOCKER_UNITS.contains(&name);
@@ -781,8 +805,7 @@ impl Executor {
 
     pub(super) async fn list_units(&self, filter: UnitFilter) -> Result<Reply, Failure> {
         let mut notes: Vec<String> = Vec::new();
-        let kinds: Vec<UnitKind> = if filter.kinds.is_empty() { UnitKind::ALL.to_vec() } else { filter.kinds.clone() };
-        let _ = kinds; // the filter itself is applied below; both calls always read every kind (two calls for the whole list)
+        // Both calls always read every kind (two calls for the whole list); `filter.matches` narrows the rows below.
         let mut args: Vec<String> = vec!["show".into(), "--no-pager".into(), "-p".into(), LIST_PROPS.into(), "--".into()];
         args.extend(UnitKind::ALL.iter().map(|k| format!("*{}", k.suffix())));
         let shown = run::capture(&self.cfg.systemctl, &args, Duration::from_secs(30)).await.map_err(|e| fail(ErrorCode::Unavailable, e))?;

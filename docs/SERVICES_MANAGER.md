@@ -255,8 +255,9 @@ The executor runs one fixed command, `journalctl --no-pager -o json -u <unit> -n
 cleared environment and 15 s limit (SIGINT then SIGTERM, never SIGKILL) [code: `run::capture`]. It builds each line itself from the JSON
 fields `__REALTIME_TIMESTAMP`, `PRIORITY`, `SYSLOG_IDENTIFIER`, `_PID`, `MESSAGE`; a message that is not text becomes
 `[binary data, N bytes]`; control characters including ESC are replaced; a newline inside a message becomes ` / `; one line is at
-most 500 characters and the reply at most 64 KiB (then `truncated`). Values after `password`, `passwd`, `token`, `secret`,
-`api key`, `authorization` or `bearer` followed by `=` or `:` are replaced by `[redacted]` [proposal; the same rule as the
+most 500 characters and the reply at most 64 KiB (then `truncated`). Values after `password`, `passwd`, `passphrase`, `token`, `secret`,
+`api key` (also `api_key`, `api-key`, `apikey`), `private key`, `authorization` or `bearer` followed by `=` or `:` are replaced by
+`[redacted]` (a quoted value up to its closing quote) [proposal; the same rule as the
 `ReadFile` redaction in DESIGN 10; it is a heuristic and the docs say so]. This is the only operation here that returns text a
 host process wrote, so it is the injection surface (section 16, row 12).
 

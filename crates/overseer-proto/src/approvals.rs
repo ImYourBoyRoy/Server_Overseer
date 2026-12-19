@@ -304,9 +304,7 @@ impl Store {
     pub fn submit_in(&self, host: &str, op: Operation, class: Class, reason: &str, now: u64) -> Result<Request, String> {
         let floor = class_of(&op).ok_or("agents may not ask for that operation")?;
         let class = floor.stricter(class);
-        if host.is_empty() || host.len() > 64 {
-            return Err("unknown host".into());
-        }
+        valid_host_name(host)?;
         self.with(|b| {
             expire(b, now);
             if let Some(r) = b.requests.iter().find(|r| r.state == State::Pending && r.host == host && r.op == op) {
@@ -351,6 +349,7 @@ impl Store {
         if !class.has_mode() {
             return Err("that request always waits for a person; it cannot run automatically".into());
         }
+        valid_host_name(host)?;
         self.with(|b| {
             service_caps(b, host, &op, now, false)?;
             let r = Request {
@@ -415,6 +414,14 @@ impl Store {
     }
 }
 
+/// A host name the request book will hold: non-empty and at most 64 bytes.
+fn valid_host_name(host: &str) -> Result<(), String> {
+    if host.is_empty() || host.len() > 64 {
+        return Err("unknown host".into());
+    }
+    Ok(())
+}
+
 /// The per-host limits on service requests: how many may wait for one host (only for requests that wait), and how many may be
 /// filed for one host in a minute (waiting or automatic alike).
 fn service_caps(b: &Book, host: &str, op: &Operation, now: u64, waits: bool) -> Result<(), String> {
@@ -470,6 +477,16 @@ mod tests {
     }
     fn apply() -> Operation {
         Operation::Apply { scope: ApplyScope::All {}, options: Default::default() }
+    }
+
+    #[test]
+    fn a_host_name_the_book_cannot_hold_is_refused_for_waiting_and_automatic_requests_alike() {
+        let (_d, s) = store();
+        for host in ["", &"h".repeat(65)] {
+            assert!(s.submit(host, apply(), "r", 1).is_err());
+            assert!(s.submit_auto(host, apply(), "r", 1).is_err());
+        }
+        assert!(s.submit_auto("builder", apply(), "r", 1).is_ok());
     }
 
     #[test]

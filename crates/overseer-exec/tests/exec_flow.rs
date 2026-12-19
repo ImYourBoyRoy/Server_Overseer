@@ -2511,6 +2511,7 @@ mod service_manager {
             line(1002, 4, "two\nlines here".into()),
             line(1003, 6, serde_json::json!([1, 2, 3, 4])),
             line(1004, 6, long.into()),
+            line(1005, 6, "start api_key=k-9f3a apikey: k-77 passphrase=\"two words\" done".into()),
         ]
         .join("\n");
         put(&r, "journal/cups.service.jsonl", &format!("{journal}\n"));
@@ -2522,7 +2523,7 @@ mod service_manager {
         else {
             panic!()
         };
-        assert!(!truncated && lines.len() == 5);
+        assert!(!truncated && lines.len() == 6);
         assert_eq!(lines[0].text, "started [31mred[0m and ok");
         assert!(!lines[0].text.contains('\u{1b}'));
         assert!(
@@ -2532,6 +2533,15 @@ mod service_manager {
                 && !lines[1].text.contains("abcd1234"),
             "{}",
             lines[1].text
+        );
+        assert!(
+            lines[5].text.contains("api_key=[redacted]")
+                && lines[5].text.contains("apikey: [redacted]")
+                && lines[5].text.contains("passphrase=\"[redacted]\"")
+                && !["k-9f3a", "k-77", "two", "words"].iter().any(|w| lines[5].text.contains(w))
+                && lines[5].text.ends_with("done"),
+            "{}",
+            lines[5].text
         );
         assert_eq!(lines[2].text, "two / lines here");
         assert_eq!(lines[3].text, "[binary data, 4 bytes]");

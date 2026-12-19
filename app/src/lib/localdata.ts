@@ -65,6 +65,15 @@ export async function importWindowTrends(): Promise<void> {
   }
   for (const k of keys) {
     const host = k.slice('overseer.trend.'.length);
+    // A name the database would refuse (see `valid_host`) can never be imported: drop it instead of retrying at every launch.
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(host)) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        /* nothing to do */
+      }
+      continue;
+    }
     try {
       const list = JSON.parse(localStorage.getItem(k) ?? '[]') as TrendSample[];
       const valid = Array.isArray(list) ? list.filter((s) => typeof s?.t === 'number').map((s) => ({ t: s.t, disk: s.disk ?? null, mem: s.mem ?? null, load: s.load ?? null })) : [];
