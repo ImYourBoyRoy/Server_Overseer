@@ -731,6 +731,10 @@ pub struct UnitInfo {
     /// What may be done to it now, computed by the same function that enforces it.
     #[serde(default)]
     pub actions: Vec<ActionState>,
+    /// systemd's `Type` (`simple`, `forking`, `oneshot`, ...), or empty when the host did not say. A start or restart that
+    /// leaves the unit `inactive` with `Result=success` counts as done only for `oneshot` (or when this is empty).
+    #[serde(default)]
+    pub service_type: String,
 }
 
 /// One line of a unit's journal, built by the executor from the journal's own fields (never raw text from the wire).

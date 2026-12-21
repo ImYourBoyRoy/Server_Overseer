@@ -514,7 +514,7 @@ Nothing here sends SIGKILL.
 
 | Action | The job succeeds only if |
 |---|---|
-| `start`, `restart` | `ActiveState` is `active` or `activating`, or the unit is a one-shot that finished with `Result=success` |
+| `start`, `restart` | `ActiveState` is `active` or `activating`, or the unit is `Type=oneshot` and finished with `Result=success` (a daemon that exited 0 did not come back; a host that does not report `Type` keeps the lenient reading) [code: `condition`, `UnitInfo.service_type`; the app's `postCondition` is the same rule] |
 | `reload` | `Result` is not `failed` and the unit is still active |
 | `stop` | `ActiveState` is `inactive` (or `failed` with a note) |
 | `reset-failed` | `ActiveState` is not `failed` |
@@ -1085,7 +1085,7 @@ plan runs on a real host; section 17.5 lists the read-only checks the owner may 
 | S1-6 | restart pipeline | `restart docker.service` with `graceful docker` in the policy runs the docker-stop step before `restart`, takes the run lock, applies busy rules; `restart cups.service` does not run the docker step; a held run lock gives `Busy` and no systemctl verb; `require-service` unit regressing after the restart fails the job |
 | S1-7 | `reload` and `reset-failed` | `reload` of a unit with `NO_RELOAD` is refused with `cannot_reload` and no job; `reset-failed` on a failed unit ends with `ActiveState` not failed |
 | S1-8 | structural | masked, static, transient, template: refused with the table's sentences; none create a job |
-| S1-9 | post-conditions | `FAIL_VERB=start:cups.service` fails the job; a start that leaves the unit failed fails the job; a one-shot that finished `Result=success` passes |
+| S1-9 | post-conditions | `FAIL_VERB=start:cups.service` fails the job; a start that leaves the unit failed fails the job; a `Type=oneshot` that finished `Result=success` passes, and a `Type=simple` that exited 0 after `start` or `restart` fails (`EXITS_CLEAN`) |
 | S1-10 | reserved ports | a fixture process in a unit's cgroup listening on 9106: `reserved_port` blocked; the same under `docker.service`: warn with the port named |
 | S1-11 | existing tests | `service_control_runs_exactly_one_systemctl_verb_on_the_chosen_unit` and `protected_units_are_refused_before_anything_runs_or_is_recorded` keep passing; the first now also expects the read-back call; the protected list for the second keeps `sshd.service`, `ssh.service` as refused for `stop` and `disable` (S2: `restart` becomes the guarded restart for guarded units, so the table of expectations is edited in the same change) |
 | S2-1 | guarded restart | (as built: no phrase; the CLI refuses without `--yes`) with `sshd -t` good: `systemd-run --on-active=90s ... start -- ssh.service` recorded **before** `systemctl restart -- ssh.service`, then the timer stopped, the guard record gone; `SSHD_T=bad`: refused `preflight_failed`, no restart, no timer; `ARM_FAIL=1`: refused `guard_failed`, no restart; the guard record and job log hold no secret |

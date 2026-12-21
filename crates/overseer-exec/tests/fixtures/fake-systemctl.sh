@@ -14,7 +14,8 @@
 # INACTIVE=<unit> (reported as failed), ALIAS=<alias>:<id>, REQUIRED_BY=<unit>:<other>, TRIGGERS=<unit>:<other>,
 # MASKED=<unit>, STATIC=<unit>, TRANSIENT=<unit>, NO_RELOAD=<unit>, FAIL_VERB=<verb>:<unit>, STOPS=<unit>:<other> (stopping
 # or restarting one marks the other inactive: the collateral case), SLOW=<verb>:<seconds>, NOT_SET_MEMORY=1,
-# ONESHOT=<unit> (after `start` it is inactive with Result=success), START_FAILS=<unit> (after `start` it is failed),
+# ONESHOT=<unit> (Type=oneshot; after `start` it is inactive with Result=success), EXITS_CLEAN=<unit> (a Type=simple daemon that
+# exits 0 right after `start` or `restart`: inactive with Result=success), START_FAILS=<unit> (after `start` it is failed),
 # PORT_UNIT=<unit> (reported in the ControlGroup as /system.slice/<unit>, for the reserved-port fixture).
 DIR=$(dirname "$0")
 CONF="$DIR/fake.conf"
@@ -70,6 +71,7 @@ block() { # one unit's `show` block
   printf 'MainPID=%s\nMemoryCurrent=%s\nCPUUsageNSec=%s\nResult=%s\nNRestarts=0\nCanReload=%s\nTransient=%s\nNeedDaemonReload=no\n' \
     "$pid" "$mem" "$cpu" "$result" "$canreload" "$transient"
   printf 'ControlGroup=/system.slice/%s\n' "$u"
+  if conf_has "ONESHOT=$u"; then printf 'Type=oneshot\n'; else printf 'Type=simple\n'; fi
 }
 
 apply_stops() { # a unit was stopped: whatever STOPS= names goes down with it
@@ -101,11 +103,13 @@ case "$verb" in
     case "$verb" in
       start)
         if conf_has "START_FAILS=$unit"; then set_st "$unit" active failed
-        elif conf_has "ONESHOT=$unit"; then set_st "$unit" active inactive
+        elif conf_has "ONESHOT=$unit" || conf_has "EXITS_CLEAN=$unit"; then set_st "$unit" active inactive
         else set_st "$unit" active active; fi ;;
       restart)
         apply_stops "$unit"
-        if conf_has "BREAK_AFTER=$unit"; then set_st "$unit" active failed; else set_st "$unit" active active; fi ;;
+        if conf_has "BREAK_AFTER=$unit"; then set_st "$unit" active failed
+        elif conf_has "EXITS_CLEAN=$unit"; then set_st "$unit" active inactive
+        else set_st "$unit" active active; fi ;;
       stop) set_st "$unit" active inactive; apply_stops "$unit" ;;
       reset-failed) [ "$(active_of "$unit")" = failed ] && set_st "$unit" active inactive ;;
       enable) set_st "$unit" enabled enabled; [ "$now" = yes ] && set_st "$unit" active active ;;

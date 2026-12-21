@@ -2651,6 +2651,17 @@ mod service_manager {
         let rec = run(&mut c, "cups.service", ServiceAction::Start).await;
         assert_eq!(rec.state, JobState::Failed);
         assert!(rec.note.as_deref().unwrap_or("").contains("did not reach the wanted state"), "{rec:?}");
+        // a one-shot that ran and finished is a good start; a daemon that exited 0 right after a start or restart is not
+        r.conf("ONESHOT=cups.service\n");
+        assert_eq!(unit_info(&mut c, "cups.service").await.service_type, "oneshot");
+        assert_eq!(run(&mut c, "cups.service", ServiceAction::Start).await.state, JobState::Ok);
+        r.conf("EXITS_CLEAN=cups.service\n");
+        assert_eq!(unit_info(&mut c, "cups.service").await.service_type, "simple");
+        for action in [ServiceAction::Start, ServiceAction::Restart] {
+            let rec = run(&mut c, "cups.service", action).await;
+            assert_eq!(rec.state, JobState::Failed, "{action:?} {rec:?}");
+            assert!(rec.note.as_deref().unwrap_or("").contains("did not reach the wanted state (running)"), "{rec:?}");
+        }
         // a failed verb is a failed job, with the systemd message
         r.conf("FAIL_VERB=restart:cups.service\n");
         let rec = run(&mut c, "cups.service", ServiceAction::Restart).await;

@@ -624,13 +624,13 @@ impl Executor {
         let settle = Duration::from_millis(30_000 * self.cfg.minute_secs / 60);
         let poll = self.cfg.poll.min(Duration::from_secs(2)).max(Duration::from_millis(10));
         let started = Instant::now();
-        let props = "Id,ActiveState,SubState,UnitFileState,Result,TriggeredBy";
+        let props = "Id,ActiveState,SubState,UnitFileState,Result,TriggeredBy,Type";
         loop {
             let block =
                 self.show(props, std::slice::from_ref(&plan.id), 15).await.map_err(|f| f.message)?.into_iter().next().unwrap_or_default();
             let (active, sub, boot, result) =
                 (prop(&block, "ActiveState"), prop(&block, "SubState"), prop(&block, "UnitFileState"), prop(&block, "Result"));
-            let verdict = condition(plan.action, active, boot, result);
+            let verdict = condition(plan.action, active, boot, result, prop(&block, "Type"));
             let waiting = matches!(active, "activating" | "deactivating" | "reloading");
             if verdict.is_ok() || (!waiting && started.elapsed() >= settle) || started.elapsed() >= settle * 2 {
                 return match verdict {
@@ -667,7 +667,7 @@ impl Executor {
     /// What a service, timer, socket or path is, as systemd itself reports it, with what may be done to it. Read-only; works
     /// for protected units too, because looking is harmless.
     pub(super) async fn read_unit(&self, unit: &ControllableUnit) -> Result<UnitInfo, Failure> {
-        const PROPS: &str = "Id,Names,LoadState,Description,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths,Documentation,Triggers,TriggeredBy,ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,MainPID,MemoryCurrent,CPUUsageNSec,NRestarts,Result,CanReload,Transient,NeedDaemonReload,Requires,RequiredBy,WantedBy,ControlGroup";
+        const PROPS: &str = "Id,Names,LoadState,Description,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths,Documentation,Triggers,TriggeredBy,ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,MainPID,MemoryCurrent,CPUUsageNSec,NRestarts,Result,CanReload,Transient,NeedDaemonReload,Requires,RequiredBy,WantedBy,ControlGroup,Type";
         let shown = self.show(PROPS, &[unit.to_string()], 15).await.map_err(|f| {
             if f.code == ErrorCode::Unavailable && f.message.starts_with("systemctl show failed") {
                 fail(ErrorCode::Refused, format!("{unit} does not exist on this host"))
@@ -765,6 +765,7 @@ impl Executor {
             protection: seen.plain.clone(),
             policy_notes: if seen.required { vec![PolicyNote { reason: ReasonCode::RequiredService, via: None }] } else { vec![] },
             actions,
+            service_type: prop(&block, "Type").to_string(),
         })
     }
 
@@ -1013,8 +1014,13 @@ impl Executor {
 }
 
 /// Does the unit's state satisfy the verb's post-condition? `Err` names what was wanted.
-fn condition(action: ServiceAction, active: &str, boot: &str, result: &str) -> Result<(), &'static str> {
-    let running = matches!(active, "active" | "activating") || (active == "inactive" && result == "success");
+///
+/// A unit that is `inactive` with `Result=success` has run and finished. That is a good start for a one-shot, but a daemon
+/// that exited cleanly right after the restart did not come back, so it counts only for `Type=oneshot` (or when the host did
+/// not report a `Type`, which keeps the older, lenient reading).
+fn condition(action: ServiceAction, active: &str, boot: &str, result: &str, unit_type: &str) -> Result<(), &'static str> {
+    let finished_ok = active == "inactive" && result == "success" && matches!(unit_type, "" | "oneshot");
+    let running = matches!(active, "active" | "activating") || finished_ok;
     let stopped = active == "inactive" || active == "failed";
     let at_boot = matches!(boot, "enabled" | "enabled-runtime");
     let not_at_boot = matches!(boot, "disabled" | "static");
@@ -1050,5 +1056,26 @@ fn boot_words(boot: &str) -> String {
         "static" => "it starts when something else needs it".into(),
         "" => "boot setting unknown".into(),
         other => format!("boot setting {other}"),
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::*;
+
+    #[test]
+    fn a_clean_exit_is_a_good_start_only_for_a_one_shot_or_an_unknown_type() {
+        for action in [ServiceAction::Start, ServiceAction::Restart] {
+            assert!(condition(action, "active", "enabled", "success", "simple").is_ok());
+            assert!(condition(action, "inactive", "enabled", "success", "oneshot").is_ok());
+            // the host did not say: the older, lenient reading
+            assert!(condition(action, "inactive", "enabled", "success", "").is_ok());
+            // a daemon that exited 0 right after the restart did not come back
+            for t in ["simple", "forking", "notify", "exec", "dbus"] {
+                assert_eq!(condition(action, "inactive", "enabled", "success", t), Err("running"), "{t}");
+            }
+            assert!(condition(action, "inactive", "enabled", "exit-code", "oneshot").is_err());
+            assert!(condition(action, "failed", "enabled", "success", "oneshot").is_err());
+        }
     }
 }

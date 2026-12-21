@@ -937,5 +937,6 @@ test('a worker with nothing to do and no unit state to record says so and change
   assert.equal(run.steps[0].state, 'failed');
   assert.match(run.steps[0].text, /nothing to do for this server, so nothing was changed/);
   assert.deepEqual(f.log, []);
-  assert.deepEqual(stateOf({ active: 'a', sub: 'b', enabled: 'c' } as never), { active: 'a', sub: 'b', enablement: 'c', result: '', since: null, pid: null });
+  assert.deepEqual(stateOf({ active: 'a', sub: 'b', enabled: 'c' } as never), { active: 'a', sub: 'b', enablement: 'c', result: '', since: null, pid: null, unitType: '' });
+  assert.equal(stateOf({ active: 'a', sub: 'b', enabled: 'c', service_type: 'oneshot' } as never).unitType, 'oneshot');
 });

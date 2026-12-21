@@ -24,8 +24,8 @@ const UP = ['active', 'activating', 'reloading', 'refreshing'];
 export const isUp = (active: string): boolean => UP.includes(active);
 
 /** The part of a unit read that a run records, compares and restores. */
-export function stateOf(info: Pick<UnitInfo, 'active' | 'sub' | 'enabled' | 'result' | 'since_unix' | 'main_pid'>): UnitState {
-  return { active: info.active, sub: info.sub, enablement: info.enabled ?? '', result: info.result ?? '', since: info.since_unix ?? null, pid: info.main_pid ?? null };
+export function stateOf(info: Pick<UnitInfo, 'active' | 'sub' | 'enabled' | 'result' | 'since_unix' | 'main_pid'> & { service_type?: string }): UnitState {
+  return { active: info.active, sub: info.sub, enablement: info.enabled ?? '', result: info.result ?? '', since: info.since_unix ?? null, pid: info.main_pid ?? null, unitType: info.service_type ?? '' };
 }
 
 /** `active (running)`: systemd's own two words. */
@@ -64,8 +64,9 @@ export function postCondition(unit: string, action: ServiceAction, after: UnitSt
   switch (action) {
     case 'start':
     case 'restart':
-      // A one-shot that ran and finished is `inactive` with Result=success, and is a good start.
-      return after.active === 'active' || after.active === 'activating' || (after.active === 'inactive' && after.result === 'success') ? good() : failed('it to be running');
+      // A one-shot that ran and finished is `inactive` with Result=success, and is a good start. A daemon that exited cleanly
+      // right after the restart did not come back; an unknown type keeps the lenient reading (the same rule as the daemon's).
+      return after.active === 'active' || after.active === 'activating' || (after.active === 'inactive' && after.result === 'success' && (!after.unitType || after.unitType === 'oneshot')) ? good() : failed('it to be running');
     case 'reload':
       return after.active === 'active' && after.result !== 'failed' ? good() : failed('it to still be running');
     case 'stop':

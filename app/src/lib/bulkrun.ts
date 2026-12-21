@@ -34,6 +34,8 @@ export interface UnitState {
   /** Unix seconds it last became active, and its main process: how a lost restart is told from no restart. */
   since: number | null;
   pid: number | null;
+  /** systemd's `Type`; empty or missing when unknown (an older daemon, a record written before it existed). */
+  unitType?: string;
 }
 
 /** A service run's record for one server, saved BEFORE the first write (the state the unit was in) and completed once the host

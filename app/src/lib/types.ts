@@ -340,6 +340,8 @@ export interface UnitInfo {
   cpu_secs?: number | null;
   n_restarts?: number | null;
   result?: string;
+  /** systemd's `Type` (`simple`, `oneshot`, ...); empty or missing when the host did not say. */
+  service_type?: string;
   aliases?: string[];
   requires?: string[];
   required_by?: string[];

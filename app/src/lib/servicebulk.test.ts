@@ -164,7 +164,7 @@ test('a ready plan says what the unit is now and what the action does, and recor
   const p = plan('restart', read());
   assert.deepEqual([p.state, p.why], ['ready', null]);
   assert.equal(p.text, 'Active (running), at boot: enabled. It stops and starts again, which interrupts anything connected to it.');
-  assert.deepEqual(p.before, state());
+  assert.deepEqual(p.before, state({ unitType: '' }));
   assert.equal(p.restorable, false, 'a restart has nothing to put back');
   assert.equal(plan('stop', read()).restorable, true);
   assert.equal(plan('disable', read()).restorable, true);
@@ -179,7 +179,9 @@ test('the post-condition compares what the unit is afterwards with what each act
   for (const a of ['start', 'restart'] as const) {
     assert.equal(ok(a, {}).ok, true);
     assert.equal(ok(a, { active: 'activating', sub: 'start' }).ok, true);
-    assert.equal(ok(a, { active: 'inactive', sub: 'dead', result: 'success' }).ok, true, 'a one-shot that finished is a good start');
+    assert.equal(ok(a, { active: 'inactive', sub: 'dead', result: 'success' }).ok, true, 'a unit of unknown type keeps the lenient reading');
+    assert.equal(ok(a, { active: 'inactive', sub: 'dead', result: 'success', unitType: 'oneshot' }).ok, true, 'a one-shot that finished is a good start');
+    assert.equal(ok(a, { active: 'inactive', sub: 'dead', result: 'success', unitType: 'simple' }).ok, false, 'a daemon that exited 0 did not come back');
     assert.equal(ok(a, { active: 'inactive', sub: 'dead', result: 'exit-code' }).ok, false);
     assert.equal(ok(a, { active: 'failed', sub: 'failed', result: 'exit-code' }).ok, false);
   }
