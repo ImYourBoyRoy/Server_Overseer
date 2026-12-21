@@ -60,7 +60,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
       - uses: pnpm/action-setup@v6
         with:
-          version: 12.23.0
+          version: 12.30.1
           package_json_file: app/package.json
       - uses: actions/setup-node@v7
         with:
@@ -95,7 +95,7 @@ jobs:
           command: check
       - uses: pnpm/action-setup@v6
         with:
-          version: 12.23.0
+          version: 12.30.1
           package_json_file: app/package.json
       - uses: actions/setup-node@v7
         with:

@@ -53,12 +53,12 @@ The policy is the latest **stable** release of everything; pre-releases are not 
 | Rust | 1.100.1 | edition 2024, `rust-version = "1.100"` |
 | `ed25519-dalek` / `sha2` | 3.0.0 / 0.11.2 | newest majors compile unchanged |
 | `rustls` / `ring` | 0.23.46 / 0.17.14 | `rustls` 0.24 exists only as `0.24.0-dev`, so it is not used yet |
-| Tauri crates | `tauri` 2.13.0, `tauri-build` 2.8.0, `tauri-plugin-log` 2.10.2 | Tauri 3.0 exists only as alpha, not used |
+| Tauri crates | `tauri-cli` 2.13.1, `tauri` 2.13.0, `tauri-build` 2.8.0, `tauri-plugin-log` 2.10.2 | Tauri 3.0 exists only as alpha, not used |
 | `jiff` (time zones for schedule previews) | 1.1.0 (tzdata 2026f bundled; the host's own tz data is used first) | owner-approved 2026-12-06; also in the root executor. Check with `cargo info jiff`, then `cargo update -p jiff` (the app's lock file pins it separately: `cargo update -p jiff@<old> --precise <new>` there) |
-| Zig (via `pip install ziglang`) / `cargo-zigbuild` | 0.17.1 / 0.24.1 | |
+| Zig (via `pip install ziglang`) / `cargo-zigbuild` | 0.17.1 / 0.25.1 | no `zig` on the build machine's PATH; `cargo-zigbuild` still builds the musl bundle, and a rebuild with 0.25.1 was byte-identical to the bundle already installed on a test host |
 | `cargo-ndk` / Android NDK | 4.1.2 / r30 (30.0.16248370) | |
 | Android platform-tools | 37.0.3 | |
-| Node / pnpm | 26.13.1 / 12.23.0 | Node 27 is alpha only |
+| Node / pnpm / npm | 26.15.1 / 12.30.1 / 12.2.3 | Node 27 is alpha only; CI pins pnpm 12.30.1 |
 | Vite / Svelte / `svelte-check` | 8.4.0 / 5.59.2 / 4.7.8 | the GUI frontend |
 | TypeScript | 6.0.3 | 7.0.2 exists, but `svelte-check` 4.7.8 cannot load it (TypeScript 7 has no JS compiler API yet), so the whole Svelte toolchain stays on the latest 6.x; recheck when `svelte-check` supports 7 |
 | Android build chain | JDK 26, Gradle 9.9.3, AGP 9.5.3, Kotlin 2.4.21, compileSdk/targetSdk 37, minSdk 24 | Tauri's template shipped Gradle 9.9.2, AGP 9.5.2, Kotlin 2.2.10; the three were bumped by hand in `spike/app/src-tauri/gen/android` (committed project files). Tauri's own Android library still uses a deprecated AGP interface (warnings only) |
