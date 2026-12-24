@@ -21,15 +21,15 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/img/fleet-light.png">
-    <img src="docs/img/fleet-dark.png" alt="The fleet overview: health bar, what needs attention and one-click fixes" width="880">
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/fleet-light.webp">
+    <img src="docs/img/fleet-dark.webp" alt="The fleet overview: health bar, what needs attention and one-click fixes" width="880">
   </picture>
 </p>
 <p align="center"><sub>The desktop app on a fictional fleet (the built-in demo). Nothing in these pictures is a real server.</sub></p>
 
-> **Status: working, not finished.** The daemon, CLI, MCP server and Linux desktop app are built and tested. Updates, a service restart and a
-> reboot have run on **one** real lab server; nothing has run on a whole fleet. The Windows and macOS apps are built and unit-tested by CI but
-> have **never been run by a person**, and their installers are unsigned. Details: [Platforms](#platforms) and [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+> **Status: working, not finished.** Daemon, CLI, MCP server and the Linux app are built and tested, and updates, a service restart and a reboot
+> have run on **one** real lab server. Nothing has run on a whole fleet. The Windows and macOS apps are built and tested by CI but have
+> **never been run by a person**, and their installers are unsigned. Details: [Platforms](#platforms), [requirements](docs/REQUIREMENTS.md).
 
 ## Features
 
@@ -46,20 +46,49 @@
 - **Schedules** (preview only). Draft a schedule and see in plain words, and in a table of next runs, when it would fire. Nothing is saved or fired yet.
 
 <p align="center">
-  <img src="docs/img/server-overview-dark.png" alt="One server: next steps, memory and CPU trends, disks and daemon status" width="430">
-  <img src="docs/img/server-updates-dark.png" alt="Update settings, locked applications and the package list" width="430">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/server-overview-light.webp">
+    <img src="docs/img/server-overview-dark.webp" alt="One server: next steps, memory and CPU trends, disks and daemon status" width="430">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/server-updates-light.webp">
+    <img src="docs/img/server-updates-dark.webp" alt="Update settings, locked applications and the package list" width="430">
+  </picture>
 </p>
 <p align="center">
-  <img src="docs/img/server-services-dark.png" alt="Services with state filters and per-unit actions" width="430">
-  <img src="docs/img/network-tests-dark.png" alt="Fleet network check: reachability grid and speeds" width="430">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/server-services-light.webp">
+    <img src="docs/img/server-services-dark.webp" alt="Services with state filters and per-unit actions" width="430">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/network-tests-light.webp">
+    <img src="docs/img/network-tests-dark.webp" alt="Fleet network check: reachability grid and speeds" width="430">
+  </picture>
 </p>
+
+<p align="center">
+  <img src="docs/img/tour.gif" alt="A short tour: the fleet, one server's updates, services and changes, the network tests and the app's own update dialog" width="760">
+</p>
+<p align="center"><sub>A 20-second tour of the demo. Pictures follow your light or dark theme on GitHub.</sub></p>
 
 <details>
 <summary>More screenshots</summary>
 
 <p align="center">
-  <img src="docs/img/server-changes-dark.png" alt="What changed on a server, with Undo for rules and settings" width="430">
-  <img src="docs/img/accounts-dark.png" alt="Accounts: user names and sudo passwords kept in the keyring" width="430">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/server-changes-light.webp">
+    <img src="docs/img/server-changes-dark.webp" alt="What changed on a server, with Undo for rules and settings" width="430">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/accounts-light.webp">
+    <img src="docs/img/accounts-dark.webp" alt="Accounts: user names and sudo passwords kept in the keyring" width="430">
+  </picture>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/update-dialog-light.webp">
+    <img src="docs/img/update-dialog-dark.webp" alt="The app's own update dialog: what is new, a signature-checked download, nothing installed until you click" width="620">
+  </picture>
 </p>
 </details>
 

@@ -146,9 +146,11 @@ cargo tauri build --no-bundle      # release binary: src-tauri/target/release/se
 nothing connects anywhere and no server is read. Edit that file to show other data (the server list, updates, services, network
 results); restart `pnpm demo` after a change to it (the file is read when the server starts).
 
-`node demo/screenshots.mjs [outdir]` retakes the pictures in `../docs/img` with headless Chrome (set `CHROME` for another binary, `DEMO_URL`
-for another address; it needs `pnpm demo` running and no other dependency). Keep every value in the mock fictional: the pictures are
-published.
+`node demo/screenshots.mjs [outdir]` retakes everything in `../docs/img` with headless Chrome (set `CHROME` for another binary, `DEMO_URL`
+for another address; it needs `pnpm demo` running and no npm dependency): dark and light stills at 2x (the update dialog comes from `?update`),
+the short animated tour, and the repository's social-preview card. With `ffmpeg` on the PATH the stills are WebP and the tour is built; without
+it the stills are PNG and there is no tour. GitHub cannot set the social preview from a file in the repository: upload
+`docs/img/social-preview.png` in the repository's Settings. Keep every value in the mock fictional: the pictures are published.
 
 ### Updates of the app itself
 
