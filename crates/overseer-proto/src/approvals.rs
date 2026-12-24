@@ -253,7 +253,7 @@ impl Store {
             t.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
             t.sync_all().map_err(|e| e.to_string())?;
         }
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
+        crate::fsperm::replace_file(&tmp, &self.path).map_err(|e| e.to_string())?;
         Ok(out)
     }
 
@@ -568,7 +568,8 @@ mod tests {
         let a = s.submit("a", apply(), "", 0).unwrap();
         assert_eq!(s.decide(&a.id, false, "cli", 5).unwrap().state, State::Denied);
         let b = s.submit("b", apply(), "", 0).unwrap();
-        assert!(s.decide(&b.id, true, "app", EXPIRY_SECS).unwrap_err().contains("expired"));
+        let why = s.decide(&b.id, true, "app", EXPIRY_SECS).unwrap_err();
+        assert!(why.contains("expired"), "decide said: {why}");
         assert_eq!(s.get(&b.id, EXPIRY_SECS).unwrap().unwrap().state, State::Expired);
         let c = s.submit("c", apply(), "", 0).unwrap();
         s.decide(&c.id, true, "app", 1).unwrap();

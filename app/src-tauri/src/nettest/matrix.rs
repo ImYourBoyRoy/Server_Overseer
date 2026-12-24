@@ -223,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn the_script_runs_and_tells_open_from_refused_on_this_machine() {
         if std::process::Command::new("sh")
-            .args(["-c", "command -v bash timeout xargs >/dev/null"])
+            .args(["-c", "command -v bash >/dev/null && command -v timeout >/dev/null && command -v xargs >/dev/null"])
             .status()
             .map(|s| !s.success())
             .unwrap_or(true)

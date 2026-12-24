@@ -193,7 +193,7 @@ fn write(file: &File) -> Result<(), String> {
     let tmp = target.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
+    overseer_proto::fsperm::replace_file(&tmp, &target).map_err(|e| e.to_string())
 }
 
 fn clean_text(s: &str, max: usize, what: &str) -> Result<String, String> {

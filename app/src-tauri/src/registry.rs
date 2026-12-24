@@ -182,7 +182,7 @@ fn write_file(file: &File) -> Result<(), String> {
     let tmp = target.with_extension("yaml.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
+    overseer_proto::fsperm::replace_file(&tmp, &target).map_err(|e| e.to_string())
 }
 
 /// A hand-edited file is revalidated on every read: a bad entry is dropped, not trusted.

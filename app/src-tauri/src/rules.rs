@@ -80,7 +80,7 @@ fn write(file: &File) -> Result<(), String> {
     let tmp = target.with_extension("yaml.tmp");
     std::fs::write(&tmp, serde_norway::to_string(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
+    overseer_proto::fsperm::replace_file(&tmp, &target).map_err(|e| e.to_string())
 }
 
 /// Every host's saved rules. An entry that no longer validates is dropped rather than trusted.

@@ -36,6 +36,32 @@ pub fn private_file(path: impl AsRef<Path>) -> io::Result<()> {
     }
 }
 
+/// Replace `to` with `from` (a finished temporary file next to it). On Windows a rename onto a file that a virus scanner or
+/// indexer has open for a moment fails with "access denied" or "sharing violation", so it is tried again briefly; nowhere
+/// else does this wait.
+pub fn replace_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    #[cfg(windows)]
+    {
+        let mut last = None;
+        for attempt in 0..12u64 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied) || e.raw_os_error() == Some(32) => {
+                    last = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io::Error::other("could not replace the file")))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
 /// Ask for a new file to be created owner-only (mode 0600 on Unix). Chain it before `.open(..)`.
 pub fn create_private(opts: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]

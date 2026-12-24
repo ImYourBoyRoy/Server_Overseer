@@ -170,7 +170,7 @@ fn mcp_write_hosts() -> Result<McpInfo, String> {
     std::fs::write(&tmp, serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts })).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::replace_file(&tmp, &path).map_err(|e| e.to_string())?;
     let command = installer::locate_bundle().map(|b| b.join("overseer").display().to_string()).unwrap_or_else(|_| "overseer".into());
     Ok(McpInfo { hosts_file: path.display().to_string(), hosts: hosts.len(), command })
 }
