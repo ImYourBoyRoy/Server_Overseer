@@ -15,7 +15,7 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// A request not decided within this long is no longer approvable.
@@ -195,12 +195,12 @@ fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == ' ').take(MAX_REASON).collect::<String>().trim().to_string()
 }
 
-fn random_id() -> String {
+/// A request id: 48 random bits from the operating system's random source (the same call on every platform). It never
+/// falls back to a fixed value: with no random source, the request is refused.
+fn random_id() -> Result<String, String> {
     let mut b = [0u8; 6];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut b);
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).map_err(|e| format!("the system has no random source for a request id ({e})"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 #[derive(Debug, Clone)]
@@ -316,7 +316,7 @@ impl Store {
             }
             service_caps(b, host, &op, now, true)?;
             let r = Request {
-                id: random_id(),
+                id: random_id()?,
                 host: host.to_string(),
                 class,
                 summary: op.summary(),
@@ -354,7 +354,7 @@ impl Store {
         self.with(|b| {
             service_caps(b, host, &op, now, false)?;
             let r = Request {
-                id: random_id(),
+                id: random_id()?,
                 host: host.to_string(),
                 class,
                 summary: op.summary(),
@@ -577,6 +577,17 @@ mod tests {
         let c = s.get(&c.id, 2).unwrap().unwrap();
         assert_eq!((c.state, c.result.as_str()), (State::Failed, "the host refused"));
         assert!(s.decide("nope", true, "app", 0).unwrap_err().contains("no such request"));
+    }
+
+    #[test]
+    fn request_ids_are_random_and_never_a_fixed_value() {
+        let ids: Vec<String> = (0..20).map(|_| random_id().unwrap()).collect();
+        assert!(ids.iter().all(|i| i.len() == 12 && i.chars().all(|c| c.is_ascii_hexdigit())));
+        assert!(ids.iter().all(|i| i != "000000000000"), "a failed random source must not yield a fixed id");
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "20 draws of 48 bits do not collide");
     }
 
     #[test]
