@@ -195,6 +195,7 @@ Before every commit run `scripts/check-private.sh`. It scans for private values 
 | [`docs/`](docs/) | [DESIGN](docs/DESIGN.md), [REQUIREMENTS](docs/REQUIREMENTS.md) (line-by-line status), [BUILD](docs/BUILD.md), [RELEASING](docs/RELEASING.md), [POLICY](docs/POLICY.md), [SERVICES_MANAGER](docs/SERVICES_MANAGER.md), [SCHEDULES](docs/SCHEDULES.md), [NET_TESTS](docs/NET_TESTS.md) |
 | `config/*.example` | fleet policy and schedule templates (your real `fleet.policy` is git-ignored) |
 | `legacy/` | the author's earlier Bash `update-clean`, kept for manual runs; not part of the tool |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each release (the notes shown in the app's update dialog) |
 | [AGENTS.md](AGENTS.md) | instructions for AI coding agents working on this repository |
 
 ## Not built yet

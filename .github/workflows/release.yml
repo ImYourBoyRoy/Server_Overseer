@@ -186,7 +186,7 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > assets.json
           node -e 'for (const a of JSON.parse(require("fs").readFileSync("assets.json","utf8")).assets) console.log(a.name)' > assets.txt
-          node scripts/release/finalize-manifest.mjs latest.json --assets assets.json --tag "$TAG" --repo "$GITHUB_REPOSITORY"
+          node scripts/release/finalize-manifest.mjs latest.json --assets assets.json --tag "$TAG" --repo "$GITHUB_REPOSITORY" --changelog CHANGELOG.md
           node scripts/release/check-manifest.mjs latest.json --tag "$TAG" --repo "$GITHUB_REPOSITORY" --assets assets.txt
           gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
 

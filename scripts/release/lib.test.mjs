@@ -1,7 +1,7 @@
 // scripts/release/lib.test.mjs  (node --test scripts/release)
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { PLATFORMS, finalizeManifest, manifestProblems, signedVersion, updaterPubkey } from './lib.mjs';
+import { PLATFORMS, extractNotes, finalizeManifest, withNotes, manifestProblems, signedVersion, updaterPubkey } from './lib.mjs';
 
 const sig = (version) => Buffer.from(`untrusted comment: signature from tauri secret key\nRUQ...\ntrusted comment: timestamp:1\tfile:app.AppImage\tversion:${version}\nabc==\n`).toString('base64');
 const repo = 'owner/name';
@@ -75,5 +75,21 @@ describe('updater key', () => {
     assert.equal(updaterPubkey('{"plugins":{"updater":{"pubkey":""}}}'), '');
     assert.equal(updaterPubkey('{}'), '');
     assert.equal(updaterPubkey('{"plugins":{"updater":{"pubkey":" abc "}}}'), 'abc');
+  });
+});
+
+describe('release notes from the changelog', () => {
+  const log = '# Changelog\n\n## [Unreleased]\n\nNothing.\n\n## [0.3.0] - 2026-12-30\n\n### Added\n\n- A thing\n\n## [0.2.0] - 2026-12-24\n\nFirst.\n';
+  it('extracts one version section', () => {
+    assert.equal(extractNotes(log, '0.3.0'), '### Added\n\n- A thing');
+    assert.equal(extractNotes(log, '0.2.0'), 'First.');
+    assert.equal(extractNotes(log, '9.9.9'), null);
+    assert.equal(extractNotes('## [1.0.0]\n\n## [0.9.0]\nx', '1.0.0'), null, 'an empty section is no notes');
+  });
+  it('fills empty manifest notes, never overwrites existing ones', () => {
+    assert.equal(withNotes({ version: '0.2.0', notes: '' }, log).notes, 'First.');
+    assert.equal(withNotes({ version: 'v0.2.0' }, log).notes, 'First.');
+    assert.equal(withNotes({ version: '0.2.0', notes: 'Mine.' }, log).notes, 'Mine.');
+    assert.equal(withNotes({ version: '0.1.0', notes: '' }, log).notes, '', 'no section: stays empty so the manifest check fails');
   });
 });

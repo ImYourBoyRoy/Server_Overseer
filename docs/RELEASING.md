@@ -49,7 +49,7 @@ app shows "Updates are not set up in this build". Local and CI test builds never
 ## Making a release
 
 1. Raise the version in `Cargo.toml` (workspace), `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json` and `app/package.json`
-   (the workflow refuses a tag that does not match). Write what changed in the release notes: they are shown in the update dialog.
+   (the workflow refuses a tag that does not match). Add a `## [x.y.z] - date` section to `CHANGELOG.md`: it becomes the release notes shown in the update dialog, and the manifest check fails the run (while the release is still a draft) if the section is missing.
 2. `git tag v0.3.0 && git push origin v0.3.0`. Watch the run; the **updater manifest** job must pass.
 3. Open the draft release, check the assets (installers, `.sig` files, `latest.json`), edit the notes, then publish with **pre-release
    cleared** to roll it out, or keep it a pre-release to test the installers without offering it to anyone.

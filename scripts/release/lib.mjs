@@ -67,6 +67,27 @@ export function finalizeManifest(manifest, assets, { repo, tag }) {
   return { manifest: out, problems };
 }
 
+/** The body of the `## [version]` section of a Keep a Changelog file, or null when it is missing or empty. */
+export function extractNotes(changelog, version) {
+  const lines = changelog.replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((l) => l.startsWith(`## [${version}]`));
+  if (start === -1) return null;
+  let end = lines.findIndex((l, i) => i > start && /^## \[/.test(l));
+  if (end === -1) end = lines.length;
+  const body = lines.slice(start + 1, end).join('\n').trim();
+  return body || null;
+}
+
+/**
+ * tauri-action leaves a draft release's manifest without notes (it only writes them when it creates the release itself), and the
+ * app shows these notes in its update dialog. Fills them from the changelog when the manifest has none; never overwrites notes.
+ */
+export function withNotes(manifest, changelog) {
+  if (manifest.notes?.trim()) return manifest;
+  const notes = extractNotes(changelog, String(manifest.version).replace(/^v/, ''));
+  return notes ? { ...manifest, notes } : manifest;
+}
+
 /** The public updater key in a tauri.updater.conf.json text, or '' when none has been set yet. */
 export function updaterPubkey(confText) {
   const v = JSON.parse(confText)?.plugins?.updater?.pubkey;
