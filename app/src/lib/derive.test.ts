@@ -579,6 +579,7 @@ test('trend samples are thinned, bounded and summarised in words', async () => {
   assert.equal(long.length, MAX_SAMPLES);
   const week = [at(0, 70), at(86400, 72), at(86400 * 3, 74), at(86400 * 6, 76)];
   assert.equal(changeNote(week, 'disk', 86400 * 7), 'up 6 points over 7 days');
+  assert.equal(changeNote([at(0, 50.3), at(1, 55), at(2, 58), at(3, 62)], 'disk', 86400 * 2), 'up 12 points over 2 days', 'a fractional change is rounded, never shown as 11.700000000000003');
   assert.equal(changeNote([at(0, 50), at(1, 50), at(2, 51), at(3, 50)], 'disk', 4), 'steady');
   assert.equal(changeNote([at(0, 50)], 'disk', 4), '');
   assert.equal(sparkPoints([0, 50, null, 100], 100, 20), '0.0,20.0 33.3,10.0 100.0,0.0');

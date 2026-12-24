@@ -49,7 +49,7 @@ export function changeNote(list: Sample[], key: 'disk' | 'mem' | 'load', nowSec:
   if (vals.length < 4) return '';
   const first = vals[0];
   const last = vals[vals.length - 1];
-  const d = (last[key] as number) - (first[key] as number);
+  const d = Math.round((last[key] as number) - (first[key] as number));
   if (Math.abs(d) < 3) return 'steady';
   const days = (nowSec - first.t) / 86400;
   const since = days < 1 ? `${Math.max(1, Math.round(days * 24))} h` : `${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}`;

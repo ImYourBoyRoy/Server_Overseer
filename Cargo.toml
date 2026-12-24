@@ -10,6 +10,7 @@ edition = "2024"
 version = "0.2.0"
 rust-version = "1.100"
 publish = false
+license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
 overseer-proto = { path = "crates/overseer-proto" }

@@ -93,7 +93,7 @@ system facts, and a connection test per address. Read against the four real host
 | F3 | **Daemon** on every server (unprivileged agent plus small root executor) | DESIGN 3, 4 | **built, installed on one host (older build)**: `overseer-exec` (root), `overseerd` (sandboxed, unix socket), static musl bundle with installer; 418 workspace tests (`cargo test --workspace`, counted 2026-12-06); an app Fleet page flags an old or missing daemon and updates it. "Installed on one host" is from an earlier record |
 | F4 | **Latest stable everything**; cross-compile everything that can be | BUILD | **partial, not re-verified in full**: `cargo deny` passes on the workspace; on `app/src-tauri` it fails on a yanked `pin-project-lite 0.2.18` (2026-12-06, see H7); versions of everything else were not re-researched in that pass |
 | F5 | Bundle id `com.imyourboyroy.<name>`; app name decided later | DESIGN 14 | pattern chosen |
-| F6 | A license that blocks commercial use and reuse without permission | pending | **open, blocks publishing**: PolyForm Strict proposed, awaiting the owner's yes and a contact line. Until then the repository has no top-level LICENSE, which means all rights reserved |
+| F6 | A license that blocks commercial use and reuse without permission | done 2026-12-24 | PolyForm Noncommercial 1.0.0 (`LICENSE`, the same license as the owner's other published apps; set in every `Cargo.toml` and `app/package.json`). Noncommercial use, change and sharing are allowed; companies need a separate commercial license from the owner (contact line in the README). Not an OSI open-source license. Contributions would need the owner's agreement (a CLA) before a commercial license can include them |
 
 ## G. Safety rules the owner set (must hold in every slice)
 

@@ -130,3 +130,9 @@ cd app && cargo tauri build --no-bundle                                  # Linux
 - Porting notes: `overseer_proto::fsperm` is the one place that sets owner-only permissions (Unix modes; no-op on Windows);
   `fsperm::replace_file` retries on Windows; approval ids use the OS random source; the port check waits out Windows' connect
   retries; the "this device" probe exists on Linux only.
+
+## Screenshots (2026-12-24)
+
+The pictures in `docs/img` come from the demo (`pnpm demo` in `app/`), a fictional fleet with a stand-in backend, so they hold no real
+host, address or user. Retake them with `node app/demo/screenshots.mjs` while the demo runs; see `app/README.md`. Run
+`scripts/check-private.sh` before committing new ones.

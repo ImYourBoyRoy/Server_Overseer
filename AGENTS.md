@@ -25,6 +25,8 @@ signed device commands, rings, Android and iOS apps, code signing. The desktop a
 - `app/`: the desktop app, Tauri 2 + Svelte 5 (includes a Network tests view: connection, port and speed checks and a server-to-server grid, `docs/NET_TESTS.md`). Its status probe is one fixed script over `ssh` with strict
   host-key checking; a test forbids mutating commands in it. Anything that changes a machine goes through the
   daemon's typed `Operation` set (or the installer over SSH), never through the probe.
+- `app/demo/`: `pnpm demo` serves the interface with a fictional fleet (`mock-tauri.js`) and `screenshots.mjs` retakes `docs/img` for the README. Everything in the mock must stay fictional (documentation addresses, `alice`, neutral host names): the pictures are published.
+- `LICENSE`: PolyForm Noncommercial 1.0.0 (owner's choice, 2026-12-24); companies need a separate commercial license from the owner. Do not change it or add a different license file.
 - `spike/`: the throwaway build test behind `docs/BUILD.md`.
 - `contract/`: a pointer to the conformance contract, which lives in the engine crate (golden vectors, fleet policy tests).
 

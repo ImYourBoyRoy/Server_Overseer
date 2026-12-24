@@ -1,6 +1,7 @@
 {
   "name": "server-overseer",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "version": "0.2.0",
   "type": "module",
   "scripts": {
@@ -11,7 +12,8 @@
     "test": "node --test src/lib/*.test.ts",
     "tauri:dev": "cargo tauri dev",
     "tauri:build": "cargo tauri build --no-bundle",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "demo": "vite --config demo/vite.config.demo.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

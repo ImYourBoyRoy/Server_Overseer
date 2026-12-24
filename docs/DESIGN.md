@@ -371,7 +371,7 @@ Test hosts: the canary host (canary, already on 3.0.0a1), the second test host, 
 | 7 | Name | New name, Server Overseer; daemon `overseerd`, `overseer-exec`; may change later |
 | 8 | `unattended-upgrades` | Replace it; manage services like it here, show ports with connection links, allow reading code for user and agent |
 
-**[open]** The project license (the reference implementation is Apache-2.0). Push relay hosting is
+**[decided 2026-12-24]** The project license is PolyForm Noncommercial 1.0.0 (see `LICENSE`); commercial use needs a separate license from the owner. (The removed Python reference was Apache-2.0.) Push relay hosting is
 assumed to be an owner-run Cloudflare Worker and is not yet confirmed.
 
 **[open] Job and log retention (owner decision pending; nothing is built, 2026-12-06).** What exists: the executor keeps one

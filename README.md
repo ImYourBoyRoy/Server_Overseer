@@ -1,116 +1,119 @@
-# Server Overseer
+<p align="center"><img src="app/src-tauri/icons/128x128@2x.png" alt="Server Overseer icon" width="96" height="96"></p>
 
-Keep a fleet of Linux servers updated, restarted safely and under control, from a laptop or a phone,
-without typing a sudo password for routine work, and without letting an AI agent hold one either.
+<h1 align="center">Server Overseer</h1>
 
-**Status (2026-12-04): working, not finished.** The daemon, the CLI and a desktop app are built and tested (the app on Linux by hand; on Windows and macOS only by the automated checks, see Platforms):
-fleet overview, accounts (sudo passwords in the system keyring), updates, service and reboot control, rules and
-before/after-restart tasks, a device manager (add a server, push the daemon, uninstall), a read-only cooling view of the hosts'
-fan controller (with guards before a long upgrade or a reboot), and tracked bulk actions (update, install the daemon,
-restart, shut down, copy update settings, restart or stop a service) with a parallel limit, a circuit breaker, wait-for-restart and run history. **The risky operations (bulk
-runs, restart, shutdown, the update run) have been exercised against fakes and scripted hosts, and the update run, a service restart and a reboot ran once on a single real host (a lab host, 2026-12-08); nothing has run on a fleet, and the
-daemon is installed on one host.** The daemon computes the update plan, the restart verdict and the update run itself, in Rust
-(`crates/overseer-engine`, checked against 138 scripted scenarios recorded from the former Python reference and on one real host, read-only); restarting
-service restarts and the reboot also run in the daemon (E3 of [docs/ENGINE_PORT.md](docs/ENGINE_PORT.md), built against fakes, then run once on a lab host), so nothing in the daemon or the app starts or looks for the host's `update-clean` (E4, 2026-12-06: the `--engine` option, the status line, the app probe's calls and the `sudo update-clean --restart` hints are gone; only the shared lock, log and policy file names remain). **The installer lets you
-choose the account the daemon runs as** (an existing one, or a new dedicated one) and never creates or changes an account otherwise. Both the account and who may call the daemon can be changed later from the CLI
-(`overseer account`, `overseer access`), MCP (always approved by a person) and the app, with a self-undoing account switch;
-see [deploy/README.md](deploy/README.md). An update run takes options (safe upgrade, cache clean mode, per-run stage skips), the same on `overseer plan`/`apply`, MCP and the app's Updates tab (D1, against fakes only). Each device also keeps saved update settings that every run follows, unattended ones too, and a list of locked applications (held at their installed version), in a marked block of its policy file (`overseer settings`, MCP read, and a card on the Updates tab; against fakes only). A device's settings and locks can be copied to other devices from the card or the fleet page, previewed per device and undoable (names only; each device stamps its own versions; docs/SETTINGS_COPY.md; against fakes only). **Schedule preview (SCH-1, 2026-12-06, against fakes only):** `overseer schedule preview --file schedule.json` (or `-` for stdin; `--count`, `--from`, `--zone`, `--local`) says in words what a draft schedule means and lists its next runs in the server's local time and in UTC, with warnings; the daemon answers it read-only from its own time zone data (`ScheduleDryRun`), `--local` computes on your computer instead. The app has a preview-only **Schedules** tab (builder or pasted document). Nothing is saved and nothing fires yet (`docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); time zones use `jiff` 1.1.0. Not built: saving and running schedules, a schedule builder that can be copied between servers,
-signed device commands, held prompts, staged waves and rings, phone notifications, and apps for Android and iOS. An MCP gateway for AI agents (`overseer mcp`, with per-host
-ask/auto approvals) is built but has not been tried with a real agent or host. See
-[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the line-by-line status. Names are working names.
+<p align="center">
+  <strong>Keep a fleet of Linux servers updated, restarted safely and under control.</strong><br>
+  One desktop app, one command line and one MCP server for your AI agents, over a small daemon on each server.
+  No sudo password to type for routine work, and no way for an agent to hold one.
+</p>
 
-## The plan in one paragraph
+<p align="center">
+  <a href="https://github.com/ImYourBoyRoy/Server_Overseer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ImYourBoyRoy/Server_Overseer/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-0f766e?style=for-the-badge" alt="Linux, Windows and macOS">
+  <img src="https://img.shields.io/badge/runtime-Rust%20%2B%20Tauri%202%20%2B%20Svelte%205-D97706?style=for-the-badge&logo=rust&logoColor=white" alt="Rust, Tauri 2 and Svelte 5">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-15803D?style=for-the-badge" alt="PolyForm Noncommercial license"></a>
+</p>
 
-One Rust program with several faces over a single signed protocol: an on-demand **CLI** (the behaviour
-that exists today), a per-host **daemon** split into an unprivileged network part and a small root
-executor that accepts only a fixed list of typed operations, a **fleet manager** (rings, parallel
-updates, maintenance windows, per-host exclusions, compliance view), an **MCP server** so AI agents can
-act with per-host approval modes, and **native apps** for Windows, macOS, Linux, Android and iOS with a
-device manager that adds a server over SSH. It also manages services and listening ports (including
-replacing Ubuntu's `unattended-upgrades`) and lets you and your agents read the code and config behind
-them, read-only. There is no web service. Read the full design in [docs/DESIGN.md](docs/DESIGN.md).
+<p align="center">
+  <a href="#install">Install</a> · <a href="#try-it-in-two-minutes">Try it</a> · <a href="#features">Features</a> · <a href="#command-line">Command line</a> · <a href="#ai-agents-mcp">AI agents</a> · <a href="#safety-model">Safety</a> · <a href="docs/DESIGN.md">Design</a> · <a href="#license">License</a>
+</p>
 
-## What is in this repository
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/fleet-light.png">
+    <img src="docs/img/fleet-dark.png" alt="The fleet overview: health bar, what needs attention and one-click fixes" width="880">
+  </picture>
+</p>
+<p align="center"><sub>The desktop app on a fictional fleet (the built-in demo). Nothing in these pictures is a real server.</sub></p>
 
-| Path | What |
-|---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | The design, decisions and phased plan. Start here. |
-| [docs/BUILD.md](docs/BUILD.md) | How every platform is built and cross-compiled, with evidence. |
-| [`crates/overseer-engine/tests/golden/`](crates/overseer-engine/tests/golden/README.md) | Frozen golden vectors recorded from the former Python `update-clean` 3.0.0a1 (removed 2026-12-06; the project is Rust only). They are the conformance specification. |
-| [`legacy/update-clean-bash/`](legacy/update-clean-bash/README.md) | The owner's Bash `update-clean` 2.5.0, tracked for manual runs. Not part of the tool. |
-| `overseer service ...` | **Service manager** (S0 to S5 of [docs/SERVICES_MANAGER.md](docs/SERVICES_MANAGER.md), built against fakes, with one CLI rehearsal on a real lab host on 2026-12-15 (list, show, an ordinary restart and a guarded ssh restart); the fleet bulk form is app-only: its planner and runner ran once against one real server's daemon through a test harness on 2026-12-15, the window and a multi-server run never): `list` (flags `--kind`, `--state`, `--enabled`, `--search`, `--needs-restart`, `--overridden`, `--protected`, `--limit`), `show UNIT [--journal [N]] [--errors]`, `journal UNIT`, `start`, `stop`, `restart`, `reload`, `reset-failed`, `enable [--now]`, `disable [--now]` (`--yes`, `--detach`), `override set UNIT SECTION.KEY=VALUE... [--yes]` / `override remove UNIT [--yes]`, and `protect list` / `protect add PATTERN --level blocked\|guarded\|warn [--why TEXT]` / `protect remove PATTERN` (your own protection rules for the host). A change asks "Continue? [y/N]" in a terminal and is refused without `--yes` otherwise; there is no typed phrase. Blocked units (Overseer itself, D-Bus, login, journald, networkd, resolved, the firewall, networking, the fan controller, anything serving a reserved port) are refused with the host's own sentence, the same on the CLI, in MCP and in the app. **ssh\* and tailscaled are guarded:** only start, restart, reload and reset-failed are offered, and a restart first checks the configuration (`sshd -t` for ssh), arms a transient `systemd-run` timer that starts the unit again after 90 seconds if it does not come back, restarts, verifies and cancels the timer (a restart interrupted by a daemon restart is finished at the next start). The MCP gateway has `list_services`, `show_service`, `service_journal` (redacted, capped at 200 lines, audited, untrusted data), `request_service_{start,restart,reload,reset_failed,stop,enable,enable_now,disable,disable_now}`, `request_set_override` and `request_remove_override`; every request waits for a person unless that kind is set to run at once (never for critical changes). The daemon advertises `services/1`, `services/2` and `services/3`. **Behaviour change (2026-12-10): a host that set restarts to run at once now still asks a person first for a critical change.** Critical changes are restarting a careful or guarded service (Docker, file shares, ssh, tailscaled), any action on a service the host's update rules require, and every override of a unit's settings; they have no run-at-once setting. Stop, enable and disable (and their `--now` forms) are a new separate kind, "Service changes", that starts as ask on every host. |
-| `config/fleet.policy.example` | The fleet policy template (copy to the git-ignored `config/fleet.policy` for your own hosts) (per-host rules, protected packages, required services, graceful restart handlers). |
-| `crates/overseer-engine/tests/fleet_policy.rs` | Tests pinning the fleet policy's meaning. |
-| [`crates/`](crates/) | **The daemon (S1)**: `overseer-proto` (typed operations), `overseer-schedule` (schedule previews: calendar rules, time zones, DST, the plain-language sentence), `overseer-engine` (the update engine: plan, restart verdict and the update run itself), `overseer-exec` (root executor), `overseerd` (unprivileged front door), `overseer` (CLI and SSH bridge). Rust workspace, 175 tests. |
-| [`deploy/`](deploy/README.md) | systemd units, `install.sh` / `uninstall.sh` (with `--dry-run`), and `build-bundle.sh` for the static x86_64 bundle. |
-| [`app/`](app/README.md) | **The desktop app** (Tauri 2 + Svelte 5, Linux): fleet overview, accounts, per-host updates, services, ports, containers, VMs, rules, bulk actions and a read-only cooling view (temperatures and fans from each host's existing fan controller, with warnings before long operations and a reboot refusal during a thermal alarm), and **network tests** (one click checks the whole fleet and says what works, what is slower than usual and what changed; underneath, connection, port and speed checks from this device to each server, a server-to-server reachability grid, and `iperf3` speed between servers where it is already installed; [docs/NET_TESTS.md](docs/NET_TESTS.md)). |
-| `spike/` | The throwaway build test (cross-compile matrix and a one-line Tauri app). Evidence for `docs/BUILD.md`, not the product. |
-| `contract/` | Home of the extracted JSON schemas and golden vectors (phase P0, not started). |
-| `scripts/` | `check-private.sh`: scans what git would publish for the owner's private values (see below). |
-| `.github/workflows/` | CI: Rust and frontend tests, formatting and lint, and the privacy scan. |
-| `docs/rollouts/` | Dated records of real-host runs. First: your own, kept private (see `docs/rollouts/README.md`). |
-| [AGENTS.md](AGENTS.md) | Instructions for AI coding agents (`CLAUDE.md` imports it). |
+> **Status: working, not finished.** The daemon, CLI, MCP server and Linux desktop app are built and tested. Updates, a service restart and a
+> reboot have run on **one** real lab server; nothing has run on a whole fleet. The Windows and macOS apps are built and unit-tested by CI but
+> have **never been run by a person**, and their installers are unsigned. Details: [Platforms](#platforms) and [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 
-## Platforms
+## Features
 
-| System | What you get | Needs |
+- **Fleet overview.** Health bar, a "needs you" list (failed services, full disks, security updates, restarts) and a one-click fix beside each item, or one button for the same fix on several servers.
+- **Updates.** Plan (read-only), update everything or chosen packages, lock a package at its version, per-device update settings you can copy to other servers.
+- **Safe restarts.** A restart verdict says what runs old code and what a reboot would interrupt. Reboots need the current verdict and the host name typed.
+- **Services.** List, show, journal, start, stop, restart, reload, enable, disable. Your remote access (`ssh`, `tailscaled`) gets a preflight and a rescue timer; the daemon's own units, the network and the firewall are refused.
+- **Bulk runs.** Tracked runs with a parallel limit, a canary first, a circuit breaker, wait-for-restart and history, with retry and undo where it makes sense.
+- **What changed.** An observed copy of every server's rules, settings and system summary, so you can see what moved and undo a rules or settings change.
+- **Network tests.** Connection, port and speed checks from this device and between servers, judged against each server's own history.
+- **Accounts.** Sudo passwords live only in your system keyring (Secret Service, Keychain or Credential Manager), never in a file or a log.
+- **AI agents (MCP).** Agents can read freely; every change waits for your approval in the app, per server.
+- **Schedules** (preview only). Draft a schedule and see in plain words, and in a table of next runs, when it would fire. Nothing is saved or fired yet.
+
+<p align="center">
+  <img src="docs/img/server-overview-dark.png" alt="One server: next steps, memory and CPU trends, disks and daemon status" width="430">
+  <img src="docs/img/server-updates-dark.png" alt="Update settings, locked applications and the package list" width="430">
+</p>
+<p align="center">
+  <img src="docs/img/server-services-dark.png" alt="Services with state filters and per-unit actions" width="430">
+  <img src="docs/img/network-tests-dark.png" alt="Fleet network check: reachability grid and speeds" width="430">
+</p>
+
+<details>
+<summary>More screenshots</summary>
+
+<p align="center">
+  <img src="docs/img/server-changes-dark.png" alt="What changed on a server, with Undo for rules and settings" width="430">
+  <img src="docs/img/accounts-dark.png" alt="Accounts: user names and sudo passwords kept in the keyring" width="430">
+</p>
+</details>
+
+## How it fits together
+
+```
+ desktop app ─┐
+ overseer CLI ┼─ ssh host 'overseer bridge' ─▶ overseerd ─────────▶ overseer-exec
+ AI agent ────┘    (SSH keys, no open port)    unprivileged:          root, no network:
+   via `overseer mcp`                          who may call, audit    a closed list of typed operations
+```
+
+| Part | Runs as | Does |
 |---|---|---|
-| **Linux** x86_64 | the desktop app (`.deb`, `.rpm`, `.AppImage`) and the static daemon bundle | the daemon runs on systemd servers (Ubuntu and Debian are what it has been run on) |
-| **Windows** 10 or later, x64 | the desktop app (`.msi`, `.exe`) | the OpenSSH client (`ssh`, `ssh-keygen`, `ssh-keyscan`) and `tar`, both part of Windows |
-| **macOS** (Apple silicon and Intel) | the desktop app (`.dmg`) | `ssh`, `ssh-keygen`, `ssh-keyscan` and `tar`, all part of macOS |
+| `overseer-exec` | root | the only part that changes the machine; accepts a closed list of typed operations, never command text |
+| `overseerd` | an unprivileged account **you** choose | decides who may call, audits state-changing requests, runs the update engine |
+| `overseer` | the caller | the CLI; `overseer bridge` relays the protocol over SSH; `overseer mcp` serves AI agents |
+| desktop app | you | manages servers over SSH, installs the daemon, shows everything above |
 
-The daemon and the CLI are Linux server software. The desktop app on any system manages Linux servers over SSH, and every
-installer carries the daemon bundle it installs on a server. Saved sudo passwords go to the system's own store: Secret Service
-(Linux), Keychain (macOS), Credential Manager (Windows).
+## Install
 
-**What has been verified.** GitHub-hosted runners for all three systems build the app, lint it and run its unit tests on every
-push. A person has run the app on Linux only. The Windows and macOS keystores, SSH from those systems to a real server, and the
-installers themselves have **never been run by hand**. The installers are **not code-signed** (no certificates exist yet):
-Windows SmartScreen and macOS Gatekeeper will warn. Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed,
-into a draft pre-release, and nothing is published until a person publishes it. See [docs/BUILD.md](docs/BUILD.md).
+**Desktop app**: download the installer for your system from [Releases](../../releases): `.deb`, `.rpm` or `.AppImage` (Linux), `.msi` or `.exe` (Windows), `.dmg` (macOS, Apple silicon and Intel). Every installer carries the daemon bundle it installs on servers.
 
-## See it: the desktop app
+The installers are **not code-signed**. Windows SmartScreen shows a warning (More info, Run anyway). On macOS, right-click the app and choose Open, or run `xattr -dr com.apple.quarantine "/Applications/Server Overseer.app"`.
 
-```bash
-cd app && pnpm install && cargo tauri build --no-bundle
-./src-tauri/target/release/server-overseer
-```
+**Your servers** need systemd, `sudo`, SSH key login and x86_64 Linux (Ubuntu and Debian are what it has been run on). In the app choose **Add server**, then **Install daemon**. Which account the daemon runs as is always your choice, and nothing is created unless you pick "create". To install by hand, see [deploy/README.md](deploy/README.md).
 
-Add servers in the app; hosts from a Server_Manager inventory are picked up when one is present. See [app/README.md](app/README.md).
-The app keeps its history and an observed copy of each server's configuration in one private SQLite file
-(`~/.config/overseer/overseer.db`), shows what changed on each server, and can undo a rules or update-settings change
-through the daemon.
+**Your computer** needs the OpenSSH client (`ssh`, `ssh-keygen`, `ssh-keyscan`) and `tar`: standard on Linux and macOS, and part of Windows 10 and later.
 
-## Before you commit or publish
+## Try it in two minutes
 
-Real values (host names, addresses, user names, vault paths) must stay out of tracked files. Put your own terms,
-one per line, in the git-ignored `config/private-terms.txt` (the script also reads the app's saved hosts and
-accounts for names and addresses), then run:
+No server needed: the demo runs the real interface in a browser against a fictional fleet.
 
 ```bash
-scripts/check-private.sh
+git clone https://github.com/ImYourBoyRoy/Server_Overseer.git
+cd Server_Overseer/app
+pnpm install
+pnpm demo            # opens http://localhost:5199
 ```
 
-It scans everything git would commit and exits non-zero on any match. CI runs it with the generic checks
-(private keys, tokens, home-directory paths) only, since your private terms are not in the repository.
-
-## Try the engine (read-only)
-
-Requirements: a Rust toolchain. Nothing is installed or changed on the machine.
+Or look at the engine on this machine, read-only (needs a Rust toolchain):
 
 ```bash
-cargo test --workspace                     # the whole daemon, engine and conformance vectors, against fakes
-cargo run -q -p overseer -- schedule preview --local --file config/schedule.example.json   # a draft schedule in words plus its next runs (read-only, computed here)
-cargo run -q -p overseer-engine -- plan    # what a full update would install on this machine (read-only)
-cargo run -q -p overseer-engine -- verdict # whether a restart or reboot is needed (read-only)
+cargo test --workspace                                        # daemon, engine and frozen conformance vectors, against fakes
+cargo run -q -p overseer -- schedule preview --local --file config/schedule.example.json
+cargo run -q -p overseer-engine -- plan                       # what a full update would install here
+cargo run -q -p overseer-engine -- verdict                    # whether a restart or reboot is needed
 ```
 
-Representative output of the schedule preview (abridged: the notes and the content-hash line are left out; run on 2026-12-06 with `--from 2026-12-04T12:00:00Z --now 2026-12-04T12:00:00Z --count 4`;
-exit status 0 when the document is valid, 1 when it has an error finding, and `--json` prints the whole reply):
+<details>
+<summary>Verified output of the schedule preview (abridged, run 2026-12-06)</summary>
 
 ```
 Nightly updates (nightly-updates): valid
-Every Tuesday and Thursday around 03:30 (up to 20 minutes later), America/Chicago, only between 02:00 and 05:00. It checks for updates (read-only), installs updates, and restarts services that run old code. If the server was off, it catches up once, inside the window, within 3 hours. Skips 24 to 26 December.
+Every Tuesday and Thursday around 03:30 (up to 20 minutes later), America/Chicago, only between 02:00 and 05:00. ...
 Time zone data: system 2026f (computed here, not by the server)
 
 Next 4 runs after 2026-12-04 12:00:00Z
@@ -121,15 +124,82 @@ Next 4 runs after 2026-12-04 12:00:00Z
    4  Thu 2026-12-17 03:30-03:50 CST  2026-12-17 09:30:00Z to 09:50:00Z
 ```
 
-Anything that changes a real machine (update, restart, reboot) goes through the daemon and needs the owner's explicit approval for
-that host (see [AGENTS.md](AGENTS.md)).
+Exit status 0 when the document is valid, 1 when it has an error finding; `--json` prints the whole reply.
+</details>
 
-## Relationship to Server_Manager
+## Command line
 
-This project sits inside the `Server_Manager` checkout but is its own Git repository. Server_Manager owns
-the hosts: inventory, host-specific rules, the deployed Bash `update-clean`, and VM shutdown. Overseer
-follows those rules for any action on a real host.
+Run on a server (or through `ssh host overseer ...`). `--json` prints the raw reply; every change needs the daemon, which needs an allowed caller.
+
+```bash
+overseer status                 # daemon, engine and queue state
+overseer plan                   # read-only simulation of an update run
+overseer apply                  # run it (--packages to pick some)
+overseer verdict                # what needs a restart or reboot, and the id to confirm a reboot with
+overseer restart                # restart services that run old code (--units nginx.service for just one)
+overseer reboot --current --yes # only if the verdict still matches
+overseer service list           # also: show, journal, start, stop, restart, reload, enable, disable
+overseer settings               # update settings and locked applications
+overseer account / access       # who the daemon runs as, and who may call it
+```
+
+`overseer --help` lists everything (jobs, log, hold, resume, interrupt, busy, policy, task, schedule, approvals, mcp, bridge).
+
+## AI agents (MCP)
+
+`overseer mcp` speaks the Model Context Protocol on stdio. Reads are free. Every change an agent asks for waits in the app (or `overseer approvals`) until you approve or deny it, per server and per kind of change; critical changes always wait. The gateway has no tool that approves, edits a policy or runs a command. An agent that can run shell commands as you can still do anything you can: keep it away from your keyring.
+
+## Safety model
+
+- **Privilege split.** The only root part has no network and accepts typed operations from a fixed list, not strings.
+- **No secrets in the tool.** Sudo passwords stay in the OS keyring and are sent only to `sudo` on the server. They never reach a file, a log, an argument or an agent.
+- **No account surprises.** Overseer never creates, changes or removes a user or group unless you choose "create" for that install.
+- **Hard limits.** Never `SIGKILL` on `apt`, `dpkg` or `snap`; no `virsh destroy`, VM kill or host-reboot fallback; the firewall, networking and the fan controller are out of scope.
+- **Checked before it changes anything.** Strict SSH host keys, a signed or checksum-verified daemon bundle, and a typed confirmation for restarts, shutdowns and bulk stops.
+
+## Platforms
+
+| System | App | Needs |
+|---|---|---|
+| **Linux** x86_64 | `.deb`, `.rpm`, `.AppImage`, plus the static daemon bundle | systemd servers for the daemon |
+| **Windows** 10 or later, x64 | `.msi`, `.exe` | OpenSSH client and `tar` (both included) |
+| **macOS** (Apple silicon, Intel) | `.dmg` | `ssh`, `ssh-keygen`, `ssh-keyscan`, `tar` (all included) |
+
+The daemon and CLI are Linux server software; the app on any system manages Linux servers over SSH. **Verified:** every push builds, lints and unit-tests the app on GitHub's Linux, Windows and macOS runners, and a person has run it on Linux. **Not verified:** the Windows and macOS keystores, SSH from those systems to a real server, the installers, and the app window there. The installers are unsigned. Releases are built by [`release.yml`](.github/workflows/release.yml) from a `v*` tag into a draft pre-release; nothing is published until a person publishes it. See [docs/BUILD.md](docs/BUILD.md).
+
+## Build and test
+
+Rust 1.100+, Node 26+ and pnpm 12+. Linux also needs the Tauri system packages (see [docs/BUILD.md](docs/BUILD.md)).
+
+```bash
+cargo test --workspace                       # daemon workspace
+cargo clippy --workspace --all-targets -- -D warnings
+deploy/build-bundle.sh                       # static x86_64 daemon bundle into dist/
+cd app && pnpm install && pnpm run check && pnpm test      # frontend
+cd app/src-tauri && cargo test --lib         # app backend
+cd app && pnpm tauri build                   # installers for this system
+pnpm demo                                    # the interface on a fictional fleet
+node demo/screenshots.mjs                    # retake docs/img (needs Chrome and `pnpm demo` running)
+```
+
+Before every commit run `scripts/check-private.sh`. It scans for private values (put your own terms, one per line, in the git-ignored `config/private-terms.txt`), keys, tokens and home paths, and CI runs its generic half.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| [`crates/`](crates/) | the daemon workspace: `overseer-proto` (typed operations), `overseer-engine` (plan, verdict, update run), `overseer-schedule`, `overseer-exec`, `overseerd`, `overseer` |
+| [`app/`](app/README.md) | the desktop app (Tauri 2 + Svelte 5); [`app/demo/`](app/demo/) is the demo backend and screenshot script |
+| [`deploy/`](deploy/README.md) | systemd units, `install.sh`, `uninstall.sh` and the bundle builder |
+| [`docs/`](docs/) | [DESIGN](docs/DESIGN.md), [REQUIREMENTS](docs/REQUIREMENTS.md) (line-by-line status), [BUILD](docs/BUILD.md), [POLICY](docs/POLICY.md), [SERVICES_MANAGER](docs/SERVICES_MANAGER.md), [SCHEDULES](docs/SCHEDULES.md), [NET_TESTS](docs/NET_TESTS.md) |
+| `config/*.example` | fleet policy and schedule templates (your real `fleet.policy` is git-ignored) |
+| `legacy/` | the author's earlier Bash `update-clean`, kept for manual runs; not part of the tool |
+| [AGENTS.md](AGENTS.md) | instructions for AI coding agents working on this repository |
+
+## Not built yet
+
+Saving and firing schedules, rings and staged waves, signed device commands, phone notifications, apps for Android and iOS, and code-signed installers. [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) tracks each ask.
 
 ## License
 
-Not chosen yet for the Rust project. (The removed Python reference was Apache-2.0; its copy is in git history and the owner's archive.)
+[PolyForm Noncommercial License 1.0.0](LICENSE) © Roy Dawson IV. You may use, change and share it for **noncommercial** purposes (personal use, hobby, research, education, charities and similar). **Companies may not use it commercially without a separate commercial license**; to get one, get in touch through [imyourboyroy.com](https://imyourboyroy.com) or [GitHub](https://github.com/imyourboyroy). This is source-available, not an OSI-approved open-source license.

@@ -16,8 +16,8 @@ unmaintained = "none"
 ignore = []
 
 [licenses]
-# The licenses of what is actually in the trees, nothing broader. This project's own license is the owner's open
-# decision (docs/REQUIREMENTS.md, F6), so the workspace crates are not checked against this list.
+# The licenses of what is actually in the trees, nothing broader. This project's own license (PolyForm Noncommercial
+# 1.0.0, see LICENSE) is not on this list: the workspace crates are private to cargo-deny, so only dependencies are checked.
 allow = [
   "MIT",
   "Apache-2.0",

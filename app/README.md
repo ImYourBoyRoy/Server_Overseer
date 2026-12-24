@@ -139,6 +139,17 @@ cargo tauri build --no-bundle      # release binary: src-tauri/target/release/se
 ./src-tauri/target/release/server-overseer
 ```
 
+### Demo mode and the README screenshots
+
+`pnpm demo` serves this same interface in a browser on http://localhost:5199 with a **fictional fleet** (hosts `builder`, `spare`,
+`files`, `lab` and `laptop` at documentation addresses `192.0.2.x`, user `alice`). `demo/mock-tauri.js` stands in for the Tauri backend;
+nothing connects anywhere and no server is read. Edit that file to show other data (the server list, updates, services, network
+results); restart `pnpm demo` after a change to it (the file is read when the server starts).
+
+`node demo/screenshots.mjs [outdir]` retakes the pictures in `../docs/img` with headless Chrome (set `CHROME` for another binary, `DEMO_URL`
+for another address; it needs `pnpm demo` running and no other dependency). Keep every value in the mock fictional: the pictures are
+published.
+
 ## Checks
 
 ```bash

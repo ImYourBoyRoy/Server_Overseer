@@ -5,6 +5,7 @@ description = "Server Overseer: fleet update manager (desktop app)"
 edition = "2024"
 rust-version = "1.100"
 publish = false
+license = "PolyForm-Noncommercial-1.0.0"
 
 [lib]
 name = "server_overseer_lib"

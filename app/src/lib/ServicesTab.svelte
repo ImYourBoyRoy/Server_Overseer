@@ -96,8 +96,12 @@
   });
 
   // The daemonless list needs the shared protection table for its badges and refusals.
+  // It follows the unit names only: reading `probeRows` here would re-run this after every answer (the rows carry the answer),
+  // which asked again forever.
+  const probeNames = $derived([...status.services, ...status.timers].map((i) => i.unit));
   $effect(() => {
-    if (!listMode && managed) void view.loadProtection(probeRows.map((r) => r.name));
+    const names = probeNames;
+    if (!listMode && managed) untrack(() => void view.loadProtection(names));
   });
 
   // ---- filters ----

@@ -1,8 +1,16 @@
 /* NetTestPage, NetTestApp, NetTestMatrix, NetTestIperf: styles (class prefix `nt-`). */
 .nt-page {
+  padding: 1.2rem 1.4rem 2rem;
+  overflow-y: auto;
+  position: relative;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+/* Children keep their natural height, as on the fleet and accounts pages. */
+.nt-page > * {
+  flex-shrink: 0;
 }
 .nt-title {
   margin: 0 0 0.25rem;
