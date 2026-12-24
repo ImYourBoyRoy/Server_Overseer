@@ -124,11 +124,8 @@ mod tests {
             assert!(all().unwrap().is_empty());
             save("builder", sample()).unwrap();
             assert_eq!(all().unwrap()["builder"], sample());
-            #[cfg(unix)]
-            {
-                if cfg!(unix) {
-                    assert_eq!(overseer_proto::fsperm::mode_bits(dir.join("rules.yaml")), Some(0o600));
-                }
+            if cfg!(unix) {
+                assert_eq!(overseer_proto::fsperm::mode_bits(dir.join("rules.yaml")), Some(0o600));
             }
             reset("builder").unwrap();
             reset("never-saved").unwrap();
