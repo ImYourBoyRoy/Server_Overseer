@@ -908,6 +908,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn probes_this_device_without_ssh() {
         let host = crate::inventory::load().hosts.into_iter().find(|h| h.local).unwrap();

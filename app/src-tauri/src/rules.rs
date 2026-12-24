@@ -73,14 +73,13 @@ fn read() -> Result<File, String> {
 }
 
 fn write(file: &File) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = crate::registry::config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&dir).map_err(|e| e.to_string())?;
     let target = path();
     let tmp = target.with_extension("yaml.tmp");
     std::fs::write(&tmp, serde_norway::to_string(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
 }
 
@@ -127,8 +126,9 @@ mod tests {
             assert_eq!(all().unwrap()["builder"], sample());
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(std::fs::metadata(dir.join("rules.yaml")).unwrap().permissions().mode() & 0o777, 0o600);
+                if cfg!(unix) {
+                    assert_eq!(overseer_proto::fsperm::mode_bits(dir.join("rules.yaml")), Some(0o600));
+                }
             }
             reset("builder").unwrap();
             reset("never-saved").unwrap();

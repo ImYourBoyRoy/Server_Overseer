@@ -9,7 +9,58 @@ use std::process::{Command, Stdio};
 
 const NAMESPACE: &str = "overseer-bundle";
 const IDENTITY: &str = "overseer-release";
-const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
+
+/// The system `ssh-keygen`, by absolute path where the platform has a fixed one so a program earlier on `PATH` cannot
+/// stand in for it. On Windows it is the OpenSSH client that ships with the system.
+fn ssh_keygen() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        root.join("System32").join("OpenSSH").join("ssh-keygen.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/bin/ssh-keygen")
+    }
+}
+
+/// The SHA-256 of a file, as lowercase hex.
+pub fn sha256_hex(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Every file named in a `sha256sum`-style list (`<hex>  <name>` or `<hex> *<name>`) must exist inside `dir` and hash to
+/// the listed value. At least one line is required; a name that climbs out of the folder is refused.
+fn checksums_match(dir: &Path, list: &str) -> bool {
+    let mut seen = 0;
+    for line in list.lines().filter(|l| !l.trim().is_empty()) {
+        let Some((hash, rest)) = line.split_once(' ') else { return false };
+        let name = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('*')).unwrap_or(rest);
+        let rel = Path::new(name);
+        let safe = !name.is_empty()
+            && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)) || matches!(c, std::path::Component::CurDir));
+        if !safe || hash.len() != 64 {
+            return false;
+        }
+        match sha256_hex(&dir.join(rel)) {
+            Ok(actual) if actual.eq_ignore_ascii_case(hash) => seen += 1,
+            _ => return false,
+        }
+    }
+    seen > 0
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signature {
@@ -40,14 +91,9 @@ pub fn signers_path() -> PathBuf {
 pub fn verify_bundle(dir: &Path, signers: &Path) -> Result<Signature, String> {
     let sums = dir.join("SHA256SUMS");
     let sig = dir.join("SHA256SUMS.sig");
-    let ok = Command::new("sha256sum")
-        .args(["--check", "--quiet", "SHA256SUMS"])
-        .current_dir(dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("could not check the bundle's checksums ({e})"))?
-        .success();
+    let ok = std::fs::read_to_string(&sums)
+        .map(|list| checksums_match(dir, &list))
+        .map_err(|e| format!("could not read the bundle's checksum list ({e})"))?;
     if !ok {
         return Err("The install bundle does not match its checksum list (a file was changed or is missing). Rebuild it with deploy/build-bundle.sh. Nothing was installed.".into());
     }
@@ -63,7 +109,7 @@ pub fn verify_bundle(dir: &Path, signers: &Path) -> Result<Signature, String> {
         return Ok(Signature::Unverifiable);
     }
     let text = std::fs::read(&sums).map_err(|e| e.to_string())?;
-    let mut child = Command::new(SSH_KEYGEN)
+    let mut child = Command::new(ssh_keygen())
         .args(["-Y", "verify", "-f"])
         .arg(signers)
         .args(["-I", IDENTITY, "-n", NAMESPACE, "-s"])
@@ -104,12 +150,12 @@ mod tests {
             if !b.join("a.bin").exists() {
                 std::fs::write(b.join("a.bin"), "payload").unwrap();
             }
-            let out = C::new("sha256sum").arg("a.bin").current_dir(&b).output().unwrap();
-            std::fs::write(b.join("SHA256SUMS"), out.stdout).unwrap();
+            let line = format!("{}  a.bin\n", sha256_hex(&b.join("a.bin")).unwrap());
+            std::fs::write(b.join("SHA256SUMS"), line).unwrap();
         }
         fn key(&self, name: &str) -> PathBuf {
             let k = self.dir.path().join(name);
-            let st = C::new(SSH_KEYGEN).args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(&k).status().unwrap();
+            let st = C::new(ssh_keygen()).args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(&k).status().unwrap();
             assert!(st.success());
             k
         }
@@ -121,7 +167,7 @@ mod tests {
             p
         }
         fn sign(&self, key: &Path) {
-            let st = C::new(SSH_KEYGEN)
+            let st = C::new(ssh_keygen())
                 .args(["-Y", "sign", "-q", "-n", NAMESPACE, "-f"])
                 .arg(key)
                 .arg(self.bundle().join("SHA256SUMS"))
@@ -141,6 +187,22 @@ mod tests {
         let k = r.key("k1");
         r.sign(&k);
         assert_eq!(verify_bundle(&r.bundle(), &r.pin(&k)).unwrap(), Signature::Valid);
+    }
+
+    #[test]
+    fn the_checksum_list_is_read_strictly() {
+        let r = Rig::new();
+        r.sums();
+        let b = r.bundle();
+        let good = sha256_hex(&b.join("a.bin")).unwrap();
+        assert!(checksums_match(&b, &format!("{good}  a.bin\n")));
+        assert!(checksums_match(&b, &format!("{good} *a.bin\n")), "binary-mode marker");
+        assert!(!checksums_match(&b, ""), "an empty list proves nothing");
+        assert!(!checksums_match(&b, &format!("{good}  missing.bin\n")), "a listed file that is absent");
+        assert!(!checksums_match(&b, &format!("{good}  ../a.bin\n")), "a name that climbs out of the folder");
+        assert!(!checksums_match(&b, &format!("{good}  /etc/passwd\n")), "an absolute name");
+        assert!(!checksums_match(&b, "not a checksum line\n"));
+        assert!(!checksums_match(&b, &format!("{}  a.bin\n", "0".repeat(64))), "a wrong hash");
     }
 
     #[test]

@@ -16,7 +16,6 @@ use crate::Operation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// A request not decided within this long is no longer approvable.
@@ -231,11 +230,12 @@ impl Store {
     pub fn with<T>(&self, f: impl FnOnce(&mut Book) -> T) -> Result<T, String> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok();
+            crate::fsperm::private_dir(dir).ok();
         }
         let lock_path = self.path.with_extension("lock");
-        let lock =
-            std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&lock_path).map_err(|e| e.to_string())?;
+        let lock = crate::fsperm::create_private(std::fs::OpenOptions::new().create(true).truncate(false).write(true))
+            .open(&lock_path)
+            .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let mut book = self.read_file()?;
         let out = f(&mut book);
@@ -247,8 +247,9 @@ impl Store {
         }
         let tmp = self.path.with_extension("tmp");
         {
-            let mut t =
-                std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+            let mut t = crate::fsperm::create_private(std::fs::OpenOptions::new().create(true).truncate(true).write(true))
+                .open(&tmp)
+                .map_err(|e| e.to_string())?;
             t.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
             t.sync_all().map_err(|e| e.to_string())?;
         }
@@ -694,7 +695,9 @@ mod tests {
     fn the_book_is_private_and_survives_a_second_store_on_the_same_file() {
         let (d, s) = store();
         s.set_mode("a", Class::Restart, Mode::Auto).unwrap();
-        assert_eq!(std::fs::metadata(d.path().join("approvals.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        if cfg!(unix) {
+            assert_eq!(crate::fsperm::mode_bits(d.path().join("approvals.json")), Some(0o600));
+        }
         assert_eq!(Store::new(d.path().join("approvals.json")).mode("a", Class::Restart).unwrap(), Mode::Auto);
     }
 

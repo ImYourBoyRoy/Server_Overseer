@@ -1,0 +1,155 @@
+# Builds the desktop app installers for Linux, Windows and macOS, plus the static Linux daemon bundle, and attaches them to a
+# DRAFT, pre-release GitHub release. Runs when a version tag (v*) is pushed. Nothing is published until you publish the draft.
+#
+# The installers are NOT code-signed or notarized (that needs your own Apple and Microsoft certificates, which belong in
+# GitHub secrets, never in this repository). Windows will show SmartScreen and macOS Gatekeeper warnings; see the release notes.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  draft:
+    name: draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must match the version in the code
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          conf="$(sed -n 's/^  "version": "\(.*\)",/\1/p' app/src-tauri/tauri.conf.json)"
+          echo "tag=$tag  Cargo.toml=$ver  tauri.conf.json=$conf"
+          [ "$ver" = "$conf" ] || { echo "Cargo.toml and tauri.conf.json disagree" >&2; exit 1; }
+          case "$tag" in "$ver"|"$ver"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match version $ver" >&2; exit 1 ;; esac
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Create the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | grep -q .; then
+            cat > notes.md <<'NOTES'
+          Pre-release. Server Overseer is working but not finished: see the README's status section for what has and has not run on real hosts.
+
+          **These installers are not code-signed.**
+          - Windows: SmartScreen says the publisher is unknown. Choose "More info", then "Run anyway".
+          - macOS: Gatekeeper blocks an app it cannot verify. Move it to Applications, then run `xattr -dr com.apple.quarantine "/Applications/Server Overseer.app"` once, or right-click it and choose Open.
+          - Linux: `.deb`, `.rpm` and `.AppImage` are provided.
+
+          The app manages Linux servers over SSH. It needs the OpenSSH client (`ssh`, `ssh-keygen`, `ssh-keyscan`) and `tar`, which Windows 10 or later and macOS include. Each installer carries the daemon bundle it installs on your servers; `overseer-<version>-x86_64-unknown-linux-musl.tar.gz` is the same bundle for installing by hand with `install.sh`.
+          NOTES
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag --title "Server Overseer $GITHUB_REF_NAME" --notes-file notes.md
+          fi
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | head -n 1)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  bundle:
+    name: Linux daemon bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build the bundle (unsigned: no release key exists in CI)
+        run: OVERSEER_NO_SIGN=1 deploy/build-bundle.sh
+      - name: Check its checksums
+        run: cd dist/overseer-*-x86_64-unknown-linux-musl && sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-bundle
+          path: dist/overseer-*-x86_64-unknown-linux-musl
+          if-no-files-found: error
+
+  app:
+    name: app ${{ matrix.name }}
+    needs: [draft, bundle]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux x64", os: ubuntu-22.04 }
+          - { name: "Windows x64", os: windows-latest }
+          - { name: "macOS Apple silicon", os: macos-latest }
+          - { name: "macOS Intel", os: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: daemon-bundle
+          path: app/src-tauri/bundle-stage
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: System libraries for Tauri 2 on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          projectPath: app
+          releaseId: ${{ needs.draft.outputs.id }}
+          args: --config src-tauri/tauri.release.conf.json
+
+  extras:
+    name: attach the daemon bundle
+    needs: [draft, bundle, app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: daemon-bundle
+          path: stage
+      - name: Pack and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft.outputs.id }}
+        run: |
+          dir="$(ls -d stage/overseer-*-x86_64-unknown-linux-musl)"
+          name="$(basename "$dir")"
+          tar -C stage -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          for f in "$name.tar.gz" "$name.tar.gz.sha256"; do
+            gh api --method POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$f" \
+              -H "Content-Type: application/octet-stream" --input "$f" -q .name
+          done

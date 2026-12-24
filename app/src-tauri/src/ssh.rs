@@ -122,17 +122,20 @@ mod tests {
         assert_eq!(classify("something odd").kind, Failure::Other);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn runs_a_script_locally_through_stdin() {
         let out = run_local("echo hello; exit 0", Duration::from_secs(5)).await.unwrap();
         assert_eq!(out.trim(), "hello");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_script_is_an_error_not_a_panic() {
         assert!(run_local("echo oops >&2; exit 3", Duration::from_secs(5)).await.is_err());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_slow_script_times_out() {
         let err = run_local("sleep 5", Duration::from_millis(200)).await.unwrap_err();

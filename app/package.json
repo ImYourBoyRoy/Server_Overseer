@@ -10,10 +10,12 @@
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json && node scripts/check-css.mjs",
     "test": "node --test src/lib/*.test.ts",
     "tauri:dev": "cargo tauri dev",
-    "tauri:build": "cargo tauri build --no-bundle"
+    "tauri:build": "cargo tauri build --no-bundle",
+    "tauri": "tauri"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.1",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.12",
     "svelte": "^5.61.1",

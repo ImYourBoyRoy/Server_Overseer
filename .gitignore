@@ -50,3 +50,6 @@ htmlcov/
 local.properties
 *.apk
 *.aab
+
+# Release builds stage the Linux daemon bundle here (see .github/workflows/release.yml); never committed.
+app/src-tauri/bundle-stage/

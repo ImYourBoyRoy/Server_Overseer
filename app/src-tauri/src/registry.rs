@@ -72,6 +72,10 @@ pub fn config_dir() -> PathBuf {
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(x).join("overseer");
     }
+    #[cfg(windows)]
+    if let Some(a) = std::env::var_os("APPDATA") {
+        return PathBuf::from(a).join("overseer");
+    }
     crate::inventory::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config").join("overseer")
 }
 
@@ -170,15 +174,14 @@ fn read_file() -> Result<File, String> {
 }
 
 fn write_file(file: &File) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&dir).map_err(|e| e.to_string())?;
     let text = serde_norway::to_string(file).map_err(|e| e.to_string())?;
     let target = path();
     let tmp = target.with_extension("yaml.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
 }
 
@@ -368,10 +371,10 @@ pub(crate) mod tests {
     fn a_valid_server_is_stored_with_private_permissions_and_read_back() {
         with_config(|dir| {
             add(host(dir, "nas1"), &[]).unwrap();
-            let mode = std::fs::metadata(path()).unwrap().permissions();
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(mode.mode() & 0o777, 0o600);
-            assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+            if cfg!(unix) {
+                assert_eq!(overseer_proto::fsperm::mode_bits(path()), Some(0o600));
+                assert_eq!(overseer_proto::fsperm::mode_bits(dir), Some(0o700));
+            }
             let back = load().unwrap();
             assert_eq!(back.len(), 1);
             let h = back[0].clone().into_host();

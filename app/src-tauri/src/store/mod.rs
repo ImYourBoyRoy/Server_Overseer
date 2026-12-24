@@ -17,7 +17,6 @@ pub mod observe;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -110,10 +109,10 @@ impl Store {
     pub fn open(path: &Path) -> Result<Store, String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(err)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
+            overseer_proto::fsperm::private_dir(dir).map_err(err)?;
         }
         let conn = Connection::open(path).map_err(err)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+        overseer_proto::fsperm::private_file(path).map_err(err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
         let _: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0)).map_err(err)?;
         conn.pragma_update(None, "foreign_keys", "ON").map_err(err)?;
@@ -465,7 +464,7 @@ impl Store {
     pub fn backup_to(&self, target: &Path) -> Result<(), String> {
         let t = target.to_str().ok_or("the backup folder's name is not valid text")?;
         self.conn.execute("VACUUM INTO ?1", [t]).map_err(err)?;
-        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600)).map_err(err)
+        overseer_proto::fsperm::private_file(target).map_err(err)
     }
 }
 
@@ -519,8 +518,12 @@ mod tests {
             let s = Store::open(&path).unwrap();
             s.set_pref("bulk", &json!({ "excluded": ["a"] })).unwrap();
         }
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        if cfg!(unix) {
+            assert_eq!(overseer_proto::fsperm::mode_bits(&path), Some(0o600));
+        }
+        if cfg!(unix) {
+            assert_eq!(overseer_proto::fsperm::mode_bits(path.parent().unwrap()), Some(0o700));
+        }
         let s = Store::open(&path).unwrap();
         assert_eq!(s.pref("bulk").unwrap().unwrap()["excluded"][0], "a");
         assert_eq!(s.pref("other").unwrap(), None);
@@ -637,7 +640,9 @@ mod tests {
         assert!(i.bytes > 0);
         let target = dir.path().join("copy.db");
         s.backup_to(&target).unwrap();
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        if cfg!(unix) {
+            assert_eq!(overseer_proto::fsperm::mode_bits(&target), Some(0o600));
+        }
         assert_eq!(Store::open(&target).unwrap().runs().unwrap().len(), 1);
         s.forget_host("spare").unwrap();
         assert_eq!(s.info().unwrap().versions, 0);

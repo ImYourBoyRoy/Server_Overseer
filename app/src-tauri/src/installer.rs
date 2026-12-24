@@ -88,13 +88,23 @@ const SUDO_CHECK: &str = "sudo -S -p '' -v";
 const LIMIT_SHORT: Duration = Duration::from_secs(60);
 const LIMIT_INSTALL: Duration = Duration::from_secs(900);
 
-/// The x86_64 bundle built by `deploy/build-bundle.sh`. `OVERSEER_BUNDLE_DIR` overrides the search.
+/// Where the installed app keeps its bundled resources (set once at start-up). A release build ships the daemon bundle
+/// there, under `dist/`, so an app installed on Windows or macOS can still install the Linux daemon on a server.
+static RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_resource_dir(dir: PathBuf) {
+    let _ = RESOURCE_DIR.set(dir);
+}
+
+/// The x86_64 bundle built by `deploy/build-bundle.sh`, or the one shipped inside the app. `OVERSEER_BUNDLE_DIR`
+/// overrides the search.
 pub fn locate_bundle() -> Result<PathBuf, String> {
     if let Some(d) = std::env::var_os("OVERSEER_BUNDLE_DIR") {
         let p = PathBuf::from(d);
         return if is_bundle(&p) { Ok(p) } else { Err(format!("{} is not an Overseer bundle", p.display())) };
     }
     let mut starts: Vec<PathBuf> = Vec::new();
+    starts.extend(RESOURCE_DIR.get().cloned());
     if let Ok(exe) = std::env::current_exe() {
         starts.extend(exe.parent().map(Path::to_path_buf));
     }
@@ -114,7 +124,7 @@ pub fn locate_bundle() -> Result<PathBuf, String> {
         }
     }
     found.sort();
-    found.pop().ok_or_else(|| "The install bundle is not built yet. Run deploy/build-bundle.sh in Server_Overseer.".to_string())
+    found.pop().ok_or_else(|| "The install bundle was not found. A release build of the app carries it; a source checkout needs deploy/build-bundle.sh run first.".to_string())
 }
 
 fn is_bundle(p: &Path) -> bool {
@@ -330,6 +340,7 @@ async fn stage(user: &str, route: &Route, bundle: &Path, sink: &Sink) -> Result<
         return Err("could not prepare a staging folder in the home directory on the host".into());
     }
     let mut tar = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1") // macOS tar: no AppleDouble `._` files in the copy
         .arg("-C")
         .arg(bundle)
         .args(["-cf", "-", "."])
@@ -465,7 +476,6 @@ pub async fn uninstall_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     const PASSWORD: &str = "correct-horse-battery";
@@ -505,7 +515,11 @@ exit 0
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("fake-ssh");
         std::fs::write(&fake, FAKE_SSH).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::write(dir.path().join("password"), PASSWORD).unwrap();
         let bundle = tempfile::tempdir().unwrap();
         for f in [
@@ -567,6 +581,7 @@ exit 0
         }
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     async fn the_password_goes_only_to_the_two_sudo_calls_and_never_to_a_command_line_or_the_file_copy() {
         let r = rig();
@@ -586,6 +601,7 @@ exit 0
         assert!(!log.iter().any(|l| l.contains(PASSWORD)));
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     async fn the_steps_happen_in_the_safe_order() {
         let r = rig();
@@ -626,6 +642,7 @@ exit 0
         );
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     async fn a_wrong_password_stops_everything_before_any_file_is_copied() {
         let r = rig();
@@ -638,6 +655,7 @@ exit 0
         );
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     async fn a_password_echoed_back_by_the_host_is_scrubbed_from_what_the_window_shows() {
         let r = rig();
@@ -648,6 +666,7 @@ exit 0
         assert!(!log.iter().any(|l| l.contains(PASSWORD)));
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     async fn an_unsupported_host_or_a_corrupt_copy_is_refused_before_the_installer_runs() {
         let r = rig();
@@ -722,6 +741,7 @@ exit 0
         );
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serialises tests that set a process-wide variable
     async fn uninstall_checks_sudo_first_and_sends_the_password_only_to_sudo() {
@@ -738,6 +758,7 @@ exit 0
         assert!(!calls(&r).iter().any(|(a, _)| a.contains(PASSWORD)));
     }
 
+    #[cfg_attr(not(unix), ignore = "drives a fake ssh written as a POSIX shell script")]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serialises tests that set a process-wide variable
     async fn a_kept_account_is_reported_not_treated_as_a_failure() {

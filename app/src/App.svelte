@@ -39,7 +39,7 @@
   /** Clicking a count in the top bar narrows the list to hosts in that state. */
   let filter = $state<Level | null>(null);
   const shown = $derived(filter ? hosts.filter((h) => levelOf(statuses[h.id], busy[h.id]) === filter) : hosts);
-  const noServers = $derived(hosts.length > 0 && hosts.every((h) => h.local));
+  const noServers = $derived(fleet != null && hosts.every((h) => h.local));
   /** A tab to open when a host is chosen from the fleet page's "needs you" list; the host remembers its own tab otherwise. */
   let openTab = $state<TabId | null>(null);
   function pickHost(id: string, tab?: TabId) {

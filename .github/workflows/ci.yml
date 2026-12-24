@@ -1,5 +1,5 @@
 # Checks on every push and pull request. Nothing here touches a real host, a secret or a registry.
-# Note: written without a remote to run it on (2026-12-01); confirm it is green on its first run.
+# First run on a real remote: 2026-12-24 (Linux jobs green). The Windows and macOS jobs were added with the port.
 name: ci
 
 on:
@@ -76,6 +76,71 @@ jobs:
         working-directory: app/src-tauri
         run: |
           cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --lib
+
+  bundle:
+    name: Linux daemon bundle (static musl build, unsigned)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      # No release key exists in CI, so the bundle is unsigned: the app says so when it installs one.
+      - name: Build the bundle
+        run: OVERSEER_NO_SIGN=1 deploy/build-bundle.sh
+      - name: Check its checksums
+        run: cd dist/overseer-*-x86_64-unknown-linux-musl && sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-bundle
+          path: dist/overseer-*-x86_64-unknown-linux-musl
+          if-no-files-found: error
+          retention-days: 7
+
+  app-cross:
+    name: desktop app on ${{ matrix.name }} (build + tests)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Frontend
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm run build
+      - name: Shared crates (the parts the app links)
+        run: cargo test -p overseer-proto -p overseer-schedule
+      - name: Backend
+        working-directory: app/src-tauri
+        run: |
           cargo clippy --all-targets -- -D warnings
           cargo test --lib
 

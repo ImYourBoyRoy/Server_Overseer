@@ -86,6 +86,27 @@ pub struct AccountInput {
 
 // ---- the keyring ---------------------------------------------------------------------------------------
 
+/// The operating system's own credential store: Secret Service on Linux, the login Keychain on macOS, Credential
+/// Manager on Windows.
+fn native_store() -> Result<Arc<CredentialStore>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        zbus_secret_service_keyring_store::Store::new().map(|s| s as Arc<CredentialStore>).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        apple_native_keyring_store::keychain::Store::new().map(|s| s as Arc<CredentialStore>).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_native_keyring_store::Store::new().map(|s| s as Arc<CredentialStore>).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Err("this system has no supported credential store".to_string())
+    }
+}
+
 /// The place passwords are kept. The real one is the OS keyring; tests use an in-memory stand-in.
 #[derive(Clone)]
 pub struct Vault {
@@ -101,9 +122,7 @@ impl Vault {
     pub fn system() -> Result<Self, String> {
         static STORE: OnceLock<Result<Arc<CredentialStore>, String>> = OnceLock::new();
         let opened = STORE.get_or_init(|| {
-            zbus_secret_service_keyring_store::Store::new()
-                .map(|s| s as Arc<CredentialStore>)
-                .map_err(|e| format!("The system keyring is not available: {e}. Passwords cannot be saved without it."))
+            native_store().map_err(|e| format!("The system keyring is not available: {e}. Passwords cannot be saved without it."))
         });
         opened.clone().map(Self::with_store)
     }
@@ -167,14 +186,13 @@ fn read() -> Result<File, String> {
 }
 
 fn write(file: &File) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = crate::registry::config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&dir).map_err(|e| e.to_string())?;
     let target = path();
     let tmp = target.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
 }
 
@@ -381,8 +399,9 @@ mod tests {
             let shown = serde_json::to_string(&book(Ok(())).unwrap()).unwrap();
             assert!(!shown.contains("correct horse") && shown.contains("\"has_password\":true"));
             assert_eq!(v.get(&id).unwrap().unwrap().as_str(), "correct horse battery");
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(dir.join("accounts.json")).unwrap().permissions().mode() & 0o777, 0o600);
+            if cfg!(unix) {
+                assert_eq!(overseer_proto::fsperm::mode_bits(dir.join("accounts.json")), Some(0o600));
+            }
         });
     }
 

@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 /// The most one run may take.
@@ -19,7 +18,7 @@ fn dir() -> PathBuf {
 fn ensure_dir() -> Result<PathBuf, String> {
     let d = dir();
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&d).map_err(|e| e.to_string())?;
     Ok(d)
 }
 
@@ -150,7 +149,7 @@ const BACKUP_FILES: &[&str] = &["hosts.yaml", "rules.yaml", "accounts.json"];
 pub fn backup() -> Result<String, String> {
     let root = ensure_dir()?.join("backups");
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&root).map_err(|e| e.to_string())?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     // Two backups in the same second get their own folders (the database copy never overwrites a file).
     let mut target = root.join(format!("backup-{secs}"));
@@ -160,14 +159,14 @@ pub fn backup() -> Result<String, String> {
         target = root.join(format!("backup-{secs}-{n}"));
     }
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&target).map_err(|e| e.to_string())?;
     let mut copied = 0;
     for name in BACKUP_FILES {
         let from = dir().join(name);
         if from.is_file() {
             let to = target.join(name);
             std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
-            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+            overseer_proto::fsperm::private_file(&to).map_err(|e| e.to_string())?;
             copied += 1;
         }
     }
@@ -213,7 +212,9 @@ mod tests {
             let got = history_load().unwrap();
             assert_eq!(got.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "a"]);
             assert_eq!(got[1]["state"], "failed");
-            assert_eq!(std::fs::metadata(dir.join(crate::store::FILE_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+            if cfg!(unix) {
+                assert_eq!(overseer_proto::fsperm::mode_bits(dir.join(crate::store::FILE_NAME)), Some(0o600));
+            }
             for i in 0..(MAX_RUNS as u64 + 5) {
                 history_save(run(&format!("r{i}"), 100 + i, "done")).unwrap();
             }
@@ -294,7 +295,9 @@ mod tests {
             let target = std::path::PathBuf::from(backup().unwrap());
             assert!(target.join("rules.yaml").is_file() && target.join(crate::store::FILE_NAME).is_file());
             assert!(!target.join("accounts.json").exists());
-            assert_eq!(std::fs::metadata(target.join(crate::store::FILE_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+            if cfg!(unix) {
+                assert_eq!(overseer_proto::fsperm::mode_bits(target.join(crate::store::FILE_NAME)), Some(0o600));
+            }
             let copy = crate::store::Store::open(&target.join(crate::store::FILE_NAME)).unwrap();
             assert!(copy.pref("bulk").unwrap().is_some(), "the copy is a working database");
             for i in 0..12 {

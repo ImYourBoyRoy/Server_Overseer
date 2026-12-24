@@ -152,7 +152,6 @@ struct McpInfo {
 /// SSH user, port and the path of the private key. The key itself is never read.
 #[tauri::command]
 fn mcp_write_hosts() -> Result<McpInfo, String> {
-    use std::os::unix::fs::PermissionsExt;
     let hosts: Vec<serde_json::Value> = inventory::load()
         .hosts
         .into_iter()
@@ -165,12 +164,12 @@ fn mcp_write_hosts() -> Result<McpInfo, String> {
         .collect();
     let dir = registry::config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_dir(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("mcp.json");
     let tmp = dir.join("mcp.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts })).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    overseer_proto::fsperm::private_file(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     let command = installer::locate_bundle().map(|b| b.join("overseer").display().to_string()).unwrap_or_else(|_| "overseer".into());
     Ok(McpInfo { hosts_file: path.display().to_string(), hosts: hosts.len(), command })
@@ -598,6 +597,13 @@ fn schedule_preview_local(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            use tauri::Manager;
+            if let Ok(dir) = app.path().resource_dir() {
+                installer::set_resource_dir(dir);
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Daemons::default())

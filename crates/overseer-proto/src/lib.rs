@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod approvals;
+pub mod fsperm;
 pub mod policy;
 pub mod schedule;
 pub mod services;

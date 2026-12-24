@@ -109,7 +109,6 @@ pub async fn scan(addr: &str, port: u16) -> Result<Scan, String> {
 /// Record the key whose fingerprint the person confirmed. Rescans first: the key must still be the one they saw.
 pub async fn pin(addr: &str, port: u16, fingerprint: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let scan = scan(addr, port).await?;
     if scan.known && !scan.matches_known {
         return Err("A DIFFERENT host key is already recorded for this address. It was not changed. If the server was reinstalled, remove the old entry yourself with ssh-keygen -R, after checking.".into());
@@ -125,9 +124,11 @@ pub async fn pin(addr: &str, port: u16, fingerprint: &str) -> Result<(), String>
     let path = known_hosts()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        overseer_proto::fsperm::private_dir(dir).map_err(|e| e.to_string())?;
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+    let mut f = overseer_proto::fsperm::create_private(std::fs::OpenOptions::new().create(true).append(true))
+        .open(&path)
+        .map_err(|e| e.to_string())?;
     writeln!(f, "{}", key.line).map_err(|e| e.to_string())
 }
 

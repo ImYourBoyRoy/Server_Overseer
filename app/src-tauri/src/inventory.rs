@@ -90,8 +90,10 @@ pub fn valid_user(s: &str) -> bool {
     !s.is_empty() && s.len() <= 32 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// The user's home folder: `USERPROFILE` first on Windows (where OpenSSH keeps `.ssh`), `HOME` everywhere else.
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(first).or_else(|| std::env::var_os(second)).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -147,6 +149,9 @@ fn key_candidates(own: Option<&str>, default: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
+/// The machine the app runs on, probed in place. Only Linux has a probe for it (the probe script reads Linux files and
+/// systemd), so other systems manage remote servers only.
+#[cfg(target_os = "linux")]
 fn this_device() -> Host {
     let name = std::fs::read_to_string("/etc/hostname")
         .ok()
@@ -269,6 +274,7 @@ fn build(with_overrides: bool) -> Fleet {
         h.key_path = h.keys.first().map(|k| k.display().to_string()).unwrap_or_default();
     }
     warning = (!notes.is_empty()).then(|| notes.join("; "));
+    #[cfg(target_os = "linux")]
     hosts.push(this_device());
     Fleet { inventory_path: path.map(|p| p.display().to_string()), warning, hosts }
 }
