@@ -1,6 +1,10 @@
 # Builds the desktop app installers for Linux, Windows and macOS, plus the static Linux daemon bundle, and attaches them to a
 # DRAFT, pre-release GitHub release. Runs when a version tag (v*) is pushed. Nothing is published until you publish the draft.
 #
+# In-app updates: when the repository secret TAURI_SIGNING_PRIVATE_KEY exists AND app/src-tauri/tauri.updater.conf.json carries
+# the matching public key, the build also makes signed update packages and a verified latest.json (see docs/RELEASING.md).
+# Otherwise the installers are built exactly as before, without an updater.
+#
 # The installers are NOT code-signed or notarized (that needs your own Apple and Microsoft certificates, which belong in
 # GitHub secrets, never in this repository). Windows will show SmartScreen and macOS Gatekeeper warnings; see the release notes.
 name: release
@@ -28,8 +32,22 @@ jobs:
     outputs:
       id: ${{ steps.release.outputs.id }}
       version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.updater.outputs.signed }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Are signed in-app updates set up?
+        id: updater
+        env:
+          HAVE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          have_pub="$(node scripts/release/pubkey.mjs app/src-tauri/tauri.updater.conf.json)"
+          if [ "$HAVE_KEY" = "true" ] && [ "$have_pub" = "true" ]; then signed=true; else signed=false; fi
+          echo "signing secret: $HAVE_KEY   public key in tauri.updater.conf.json: $have_pub   ->  signed updates: $signed"
+          if [ "$HAVE_KEY" = "true" ] && [ "$have_pub" != "true" ]; then echo "::warning::a signing secret exists but tauri.updater.conf.json has no public key; building without updates"; fi
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
       - name: The tag must match the version in the code
         id: version
         run: |
@@ -121,13 +139,47 @@ jobs:
           node-version: 26
       - run: pnpm install --frozen-lockfile
         working-directory: app
+      # The signing key (a GitHub secret the owner creates) only ever reaches this step. Without it, or without the public key in
+      # tauri.updater.conf.json, `signed` is false and the build has no updater at all.
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
           releaseId: ${{ needs.draft.outputs.id }}
-          args: --config src-tauri/tauri.release.conf.json
+          uploadUpdaterJson: ${{ needs.draft.outputs.signed == 'true' }}
+          updaterJsonPreferNsis: true
+          args: --config src-tauri/tauri.release.conf.json ${{ needs.draft.outputs.signed == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+
+  # tauri-action fills a draft release's latest.json with GitHub API links that an installed app cannot download. This rewrites
+  # them to public download URLs, then fails the run (while the release is still a draft) if the manifest is incomplete or
+  # wrong, so a broken manifest is never published. Publishing the draft is what rolls the update out; GitHub's "latest"
+  # release never includes a pre-release, so promote a release (clear "pre-release") when it should be offered to installed apps.
+  updater-manifest:
+    name: updater manifest
+    needs: [draft, app]
+    if: needs.draft.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Finalize and verify latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > assets.json
+          node -e 'for (const a of JSON.parse(require("fs").readFileSync("assets.json","utf8")).assets) console.log(a.name)' > assets.txt
+          node scripts/release/finalize-manifest.mjs latest.json --assets assets.json --tag "$TAG" --repo "$GITHUB_REPOSITORY"
+          node scripts/release/check-manifest.mjs latest.json --tag "$TAG" --repo "$GITHUB_REPOSITORY" --assets assets.txt
+          gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
 
   extras:
     name: attach the daemon bundle

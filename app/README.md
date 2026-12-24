@@ -150,12 +150,21 @@ results); restart `pnpm demo` after a change to it (the file is read when the se
 for another address; it needs `pnpm demo` running and no other dependency). Keep every value in the mock fictional: the pictures are
 published.
 
+### Updates of the app itself
+
+`src-tauri/src/app_update.rs` owns the flow (install kind, check, download with a signature check, install and restart, "skip this
+version", the background check); the window only shows it (`UpdateDialog.svelte`, the chip in the top bar, `appupdate.ts` and
+`appupdate.svelte.ts`) and has **no updater permission** of its own. The updater plugin is registered only when the build has
+`plugins.updater` in its configuration, which only the release workflow adds (`src-tauri/tauri.updater.conf.json`, needs the owner's
+public key); every other build reports "Updates are not set up in this build". Release steps and the one-time key setup:
+[../docs/RELEASING.md](../docs/RELEASING.md). In demo mode, open `http://localhost:5199/?update` to play an offered update.
+
 ## Checks
 
 ```bash
 pnpm run check                     # svelte-check + TypeScript (app, node config, tests) + scripts/check-css.mjs
-pnpm test                          # status-logic tests (Node's built-in runner, 191)
-cd src-tauri && cargo test --lib   # backend tests (91, 8 ignored): inventory, SSH, probe, accounts, installer
+pnpm test                          # status-logic tests (Node's built-in runner)
+cd src-tauri && cargo test --lib   # backend tests (11 ignored): inventory, SSH, probe, accounts, installer
 # The ignored tests touch real hosts read-only and need OVERSEER_TEST_HOST (and OVERSEER_TEST_ADDR):
 OVERSEER_TEST_HOST=<inventory id> cargo test --lib -- --ignored --nocapture
 ```

@@ -33,6 +33,8 @@ allow = [
   "BSL-1.0",
   "OFL-1.1",
   "Unlicense",
+  # The Mozilla CA certificate list (webpki-root-certs), reached through the update check's TLS stack. A permissive data licence.
+  "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"

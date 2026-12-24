@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUzOTI2RjM4MEU3QzJGQzQKUldURUwzd09PRytTNDQyclIvUlFYMHM4c2p6WmZkNFNHU25nNjl3eThLNFpLSnBCYUo4MTVya2IK",
+      "endpoints": ["https://github.com/ImYourBoyRoy/Server_Overseer/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

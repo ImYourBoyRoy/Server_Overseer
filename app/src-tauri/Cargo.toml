@@ -27,6 +27,7 @@ overseer-proto = { path = "../../crates/overseer-proto" }
 overseer-schedule = { path = "../../crates/overseer-schedule" }
 tokio = { version = "1.54", features = ["process", "time", "net", "io-util", "rt", "macros", "sync"] }
 tauri-plugin-notification = "2.8.1"
+tauri-plugin-updater = "2.14.1"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
 # One keystore per operating system, all behind keyring-core's `CredentialStore`.
@@ -48,3 +49,4 @@ panic = "abort"
 
 [dev-dependencies]
 tempfile = "3.27"
+tauri = { version = "2.13.0", features = ["test"] }

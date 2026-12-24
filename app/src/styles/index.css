@@ -11,6 +11,7 @@
 @import './layout.css';
 /* components/ and views/ are appended below by area */
 @import './components/add-server.css';
+@import './components/app-update.css';
 @import './components/agents.css';
 @import './components/busy-card.css';
 @import './components/busy-rules-form.css';

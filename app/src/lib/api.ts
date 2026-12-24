@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import type { AgentRequest, IperfReport, IperfRequest, NetAppReport, NetMatrixReport, NetRecord, ApprovalBook, ApprovalMode, ModeClass, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
+import type { AppUpdateState, AgentRequest, IperfReport, IperfRequest, NetAppReport, NetMatrixReport, NetRecord, ApprovalBook, ApprovalMode, ModeClass, McpInfo, BulkPrefs, AccountBook, AccountInput, BusyRules, WebResult, BundleInfo, CallFailure, ConnectionInput, Discovery, ConnectionReport, Fleet, HostKeyScan, HostStatus, InstallOptions, InstallProgress, NewServer, Operation, Protection, Reply, Schedule, SchedulePreview, SshKey } from './types.ts';
 
 export function insideApp(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -113,3 +113,17 @@ export const mcpWriteHosts = () => invoke<McpInfo>('mcp_write_hosts');
 
 /** Preview a draft schedule with this computer's time zone data (for a daemon that cannot preview). Reads nothing from any host. */
 export const schedulePreviewLocal = (schedule: Schedule, count: number, from?: number) => invoke<SchedulePreview>('schedule_preview_local', { schedule, count, from: from ?? null });
+
+// ---- updates for this app (the daemon on servers is updated through the install flow above) ---------------
+
+export const appUpdateState = () => invoke<AppUpdateState>('app_update_state');
+export const appUpdateCheck = () => invoke<AppUpdateState>('app_update_check');
+export const appUpdateDownload = () => invoke<AppUpdateState>('app_update_download');
+/** Installs the downloaded, signature-checked update and restarts into it; does not return when it works. */
+export const appUpdateInstall = () => invoke<void>('app_update_install');
+export const appUpdateSkip = (version: string) => invoke<AppUpdateState>('app_update_skip', { version });
+export const appUpdateAuto = (on: boolean) => invoke<AppUpdateState>('app_update_auto', { on });
+export const appUpdateDismiss = () => invoke<AppUpdateState>('app_update_dismiss');
+export function onAppUpdate(handler: (s: AppUpdateState) => void): Promise<() => void> {
+  return listen<AppUpdateState>('app-update', (e) => handler(e.payload));
+}

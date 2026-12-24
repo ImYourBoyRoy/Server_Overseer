@@ -1,6 +1,7 @@
 //! Server Overseer GUI v0: a read-only fleet view. No command here changes any machine.
 
 mod accounts;
+mod app_update;
 mod bulkstate;
 mod connect;
 mod daemon;
@@ -28,7 +29,7 @@ use probe::HostStatus;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Run blocking work (SQLite, files) off the thread that serves the window. Tauri runs a plain `fn` command on the main
 /// thread, so a command that waits on the database lock or copies a file would freeze the window while it waited.
@@ -594,14 +595,65 @@ fn schedule_preview_local(
     schedule::preview_local_here(schedule, count, from)
 }
 
+// ---- updates for this app --------------------------------------------------------------------------------
+// The window can only ask these; the updater plugin itself has no permission in the window's capability.
+
+#[tauri::command]
+fn app_update_state(updates: tauri::State<'_, app_update::AppUpdates>) -> app_update::AppUpdateState {
+    updates.state()
+}
+
+#[tauri::command]
+async fn app_update_check(app: AppHandle, updates: tauri::State<'_, app_update::AppUpdates>) -> Result<app_update::AppUpdateState, String> {
+    Ok(updates.check(&app, true).await)
+}
+
+#[tauri::command]
+async fn app_update_download(
+    app: AppHandle,
+    updates: tauri::State<'_, app_update::AppUpdates>,
+) -> Result<app_update::AppUpdateState, String> {
+    updates.download(&app).await
+}
+
+#[tauri::command]
+async fn app_update_install(app: AppHandle, updates: tauri::State<'_, app_update::AppUpdates>) -> Result<(), String> {
+    updates.install_and_restart(&app).await
+}
+
+#[tauri::command]
+fn app_update_skip(app: AppHandle, updates: tauri::State<'_, app_update::AppUpdates>, version: String) -> app_update::AppUpdateState {
+    updates.skip(&app, &version)
+}
+
+#[tauri::command]
+fn app_update_auto(app: AppHandle, updates: tauri::State<'_, app_update::AppUpdates>, on: bool) -> app_update::AppUpdateState {
+    updates.set_auto_check(&app, on)
+}
+
+#[tauri::command]
+fn app_update_dismiss(app: AppHandle, updates: tauri::State<'_, app_update::AppUpdates>) -> app_update::AppUpdateState {
+    updates.dismiss_just_updated(&app)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
-            use tauri::Manager;
+    let context = tauri::generate_context!();
+    // The updater plugin needs a public key in the configuration. Builds made without one (every local and CI build)
+    // simply have no updater; the release workflow adds it through `tauri.updater.conf.json`.
+    let updater_configured = context.config().plugins.0.contains_key("updater");
+    let mut builder = tauri::Builder::default();
+    if updater_configured {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
+        .setup(move |app| {
             if let Ok(dir) = app.path().resource_dir() {
                 installer::set_resource_dir(dir);
             }
+            let updates = app_update::AppUpdates::load(updater_configured);
+            updates.spawn(app.handle().clone());
+            app.manage(updates);
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
@@ -661,9 +713,16 @@ pub fn run() {
             account_assign,
             sudo_check,
             install_daemon_saved,
-            uninstall_daemon_saved
+            uninstall_daemon_saved,
+            app_update_state,
+            app_update_check,
+            app_update_download,
+            app_update_install,
+            app_update_skip,
+            app_update_auto,
+            app_update_dismiss
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Server Overseer");
 }
 

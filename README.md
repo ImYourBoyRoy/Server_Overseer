@@ -42,6 +42,7 @@
 - **Network tests.** Connection, port and speed checks from this device and between servers, judged against each server's own history.
 - **Accounts.** Sudo passwords live only in your system keyring (Secret Service, Keychain or Credential Manager), never in a file or a log.
 - **AI agents (MCP).** Agents can read freely; every change waits for your approval in the app, per server.
+- **Updates itself.** The app checks for a newer release (about twice a day, or on demand), shows what is new and installs it only when you click; every package is signature-checked first. [How releases work](docs/RELEASING.md).
 - **Schedules** (preview only). Draft a schedule and see in plain words, and in a table of next runs, when it would fire. Nothing is saved or fired yet.
 
 <p align="center">
@@ -165,7 +166,7 @@ overseer account / access       # who the daemon runs as, and who may call it
 | **Windows** 10 or later, x64 | `.msi`, `.exe` | OpenSSH client and `tar` (both included) |
 | **macOS** (Apple silicon, Intel) | `.dmg` | `ssh`, `ssh-keygen`, `ssh-keyscan`, `tar` (all included) |
 
-The daemon and CLI are Linux server software; the app on any system manages Linux servers over SSH. **Verified:** every push builds, lints and unit-tests the app on GitHub's Linux, Windows and macOS runners, and a person has run it on Linux. **Not verified:** the Windows and macOS keystores, SSH from those systems to a real server, the installers, and the app window there. The installers are unsigned. Releases are built by [`release.yml`](.github/workflows/release.yml) from a `v*` tag into a draft pre-release; nothing is published until a person publishes it. See [docs/BUILD.md](docs/BUILD.md).
+The daemon and CLI are Linux server software; the app on any system manages Linux servers over SSH. **Verified:** every push builds, lints and unit-tests the app on GitHub's Linux, Windows and macOS runners, and a person has run it on Linux. **Not verified:** the Windows and macOS keystores, SSH from those systems to a real server, the installers, and the app window there. The installers are unsigned. Releases are built by [`release.yml`](.github/workflows/release.yml) from a `v*` tag into a draft pre-release; nothing is published until a person publishes it. **In-app updates** are built and tested up to the install step (a real check, download and signature verification against a local manifest); the signing key is in place and releases build signed update packages, but the install itself has not yet run on any system. See [docs/RELEASING.md](docs/RELEASING.md) and [docs/BUILD.md](docs/BUILD.md).
 
 ## Build and test
 
@@ -191,14 +192,14 @@ Before every commit run `scripts/check-private.sh`. It scans for private values 
 | [`crates/`](crates/) | the daemon workspace: `overseer-proto` (typed operations), `overseer-engine` (plan, verdict, update run), `overseer-schedule`, `overseer-exec`, `overseerd`, `overseer` |
 | [`app/`](app/README.md) | the desktop app (Tauri 2 + Svelte 5); [`app/demo/`](app/demo/) is the demo backend and screenshot script |
 | [`deploy/`](deploy/README.md) | systemd units, `install.sh`, `uninstall.sh` and the bundle builder |
-| [`docs/`](docs/) | [DESIGN](docs/DESIGN.md), [REQUIREMENTS](docs/REQUIREMENTS.md) (line-by-line status), [BUILD](docs/BUILD.md), [POLICY](docs/POLICY.md), [SERVICES_MANAGER](docs/SERVICES_MANAGER.md), [SCHEDULES](docs/SCHEDULES.md), [NET_TESTS](docs/NET_TESTS.md) |
+| [`docs/`](docs/) | [DESIGN](docs/DESIGN.md), [REQUIREMENTS](docs/REQUIREMENTS.md) (line-by-line status), [BUILD](docs/BUILD.md), [RELEASING](docs/RELEASING.md), [POLICY](docs/POLICY.md), [SERVICES_MANAGER](docs/SERVICES_MANAGER.md), [SCHEDULES](docs/SCHEDULES.md), [NET_TESTS](docs/NET_TESTS.md) |
 | `config/*.example` | fleet policy and schedule templates (your real `fleet.policy` is git-ignored) |
 | `legacy/` | the author's earlier Bash `update-clean`, kept for manual runs; not part of the tool |
 | [AGENTS.md](AGENTS.md) | instructions for AI coding agents working on this repository |
 
 ## Not built yet
 
-Saving and firing schedules, rings and staged waves, signed device commands, phone notifications, apps for Android and iOS, and code-signed installers. [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) tracks each ask.
+Saving and firing schedules, rings and staged waves, signed device commands, phone notifications, apps for Android and iOS, and code-signed installers (in-app update packages are signed separately, once a key exists). [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) tracks each ask.
 
 ## License
 

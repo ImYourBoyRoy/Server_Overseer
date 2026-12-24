@@ -136,3 +136,7 @@ cd app && cargo tauri build --no-bundle                                  # Linux
 The pictures in `docs/img` come from the demo (`pnpm demo` in `app/`), a fictional fleet with a stand-in backend, so they hold no real
 host, address or user. Retake them with `node app/demo/screenshots.mjs` while the demo runs; see `app/README.md`. Run
 `scripts/check-private.sh` before committing new ones.
+
+## Releases and in-app updates (2026-12-24)
+
+See [RELEASING.md](RELEASING.md). `cargo tauri build` with `--config src-tauri/tauri.updater.conf.json` (public key filled in) and `TAURI_SIGNING_PRIVATE_KEY` set also writes the signed update packages; do that in CI only, as with the installers (a local bundle embeds the private `config/fleet.policy`). New dependency note: the updater brings `reqwest` with `rustls` on `ring` (no `cmake`/`nasm` needed on Windows) and the `webpki-root-certs` list, whose `CDLA-Permissive-2.0` licence is allowed in `deny.toml`.

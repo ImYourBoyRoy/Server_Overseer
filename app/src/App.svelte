@@ -8,6 +8,9 @@
   import AccountsPage from './lib/AccountsPage.svelte';
   import AddServerDialog from './lib/AddServerDialog.svelte';
   import CopySettingsDialog from './lib/CopySettingsDialog.svelte';
+  import UpdateDialog from './lib/UpdateDialog.svelte';
+  import { appUpdate } from './lib/appupdate.svelte.ts';
+  import { updateChip } from './lib/appupdate.ts';
   import { copyDialog } from './lib/copydialog.svelte.ts';
   import ServiceBulkDialog from './lib/ServiceBulkDialog.svelte';
   import { serviceDialog } from './lib/servicedialog.svelte.ts';
@@ -29,6 +32,9 @@
   let accountsVersion = $state(0);
   let fatal = $state<string | null>(null);
   let now = $state(Date.now());
+  let updateOpen = $state(false);
+  const chip = $derived(updateChip(appUpdate.state));
+  const appVersion = $derived(appUpdate.state?.current_version ?? null);
   let dialog = $state<{ kind: 'add' } | { kind: 'install'; id: string } | null>(null);
 
   const hosts = $derived(fleet?.hosts ?? []);
@@ -125,6 +131,7 @@
 
   onMount(() => {
     agents.start();
+    void appUpdate.start();
     void importWindowTrends();
     const timer = setInterval(() => {
       now = Date.now();
@@ -164,6 +171,7 @@
         {#if summary.updates}<button class="app-s tone-updates" aria-pressed={filter === 'updates'} onclick={() => toggle('updates')}><b>{summary.updates}</b> with updates</button>{/if}
         {#if summary.ok}<button class="app-s tone-ok" aria-pressed={filter === 'ok'} onclick={() => toggle('ok')}><b>{summary.ok}</b> up to date</button>{/if}
         {#if agents.pending.length}<button class="app-s tone-restart" onclick={() => (mode = 'fleet')}><b>{agents.pending.length}</b> agent request{agents.pending.length === 1 ? '' : 's'} waiting</button>{/if}
+        {#if chip}<button class="app-s upd-chip tone-{chip.tone}" onclick={() => (updateOpen = true)}>{chip.text}</button>{/if}
         {#if summary.pending}<span class="app-s"><b>{summary.pending}</b> checking</span>{/if}
         {#if filter}<button class="btn-link app-clear" onclick={() => (filter = null)}>Show all</button>{/if}
       {/if}
@@ -181,6 +189,12 @@
     <main class="app-center"><p class="muted">Loading the host list…</p></main>
   {:else}
     {#if fleet.warning}<p class="banner tone-warn app-notice" role="status">{fleet.warning}</p>{/if}
+    {#if appUpdate.state?.just_updated}
+      <p class="banner tone-ok app-notice upd-notice" role="status">
+        <span>Server Overseer was updated from {appUpdate.state.just_updated} to {appUpdate.state.current_version}. A server whose daemon is older than this app's now shows as outdated on the Fleet overview.</span>
+        <button class="btn btn-secondary" onclick={() => appUpdate.dismiss()}>Dismiss</button>
+      </p>
+    {/if}
     <div class="app-body">
       <nav class="app-list" aria-label="Servers">
         <div class="app-views" role="group" aria-label="Views">
@@ -200,6 +214,7 @@
           </div>
         {/if}
         <p class="muted app-src" title={fleet.inventory_path ?? ''}>Listed from {sourceName}.</p>
+        {#if appVersion}<p class="muted upd-foot">Server Overseer {appVersion} · <button class="btn-link" onclick={() => (updateOpen = true)}>Check for updates</button></p>{/if}
       </nav>
       <main class="app-pane">
         {#if mode === 'fleet'}
@@ -217,6 +232,8 @@
     </div>
   {/if}
 </div>
+
+<UpdateDialog open={updateOpen} {now} onclose={() => (updateOpen = false)} />
 
 {#if copyDialog.request}
   {#key copyDialog.request}

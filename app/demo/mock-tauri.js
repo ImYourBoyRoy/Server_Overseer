@@ -64,6 +64,15 @@ window.__TAURI_INTERNALS__ = {
       case 'local_user': return 'alice';
       case 'service_protection': return {};
       case 'bundle_info': return { version: '0.2.0' };
+      case 'app_update_state': case 'app_update_dismiss': case 'app_update_auto': case 'app_update_check': case 'app_update_download': case 'app_update_skip': {
+        // `?update` in the address plays an offered update (the screenshots use it); without it the app is simply up to date.
+        const offered = new URLSearchParams(location.search).has('update');
+        if (cmd === 'app_update_auto') state.updAuto = args.on;
+        if (cmd === 'app_update_skip') state.updSkipped = true;
+        if (cmd === 'app_update_download') state.updReady = true;
+        const phase = !offered ? { kind: 'up_to_date' } : state.updReady ? { kind: 'ready' } : { kind: 'available' };
+        return { configured: true, current_version: '0.2.0', install: { kind: 'app_image', self_update: true, detail: 'Updates replace this AppImage file in place.' }, phase, release: offered ? { version: '0.3.0', notes: 'Added\n- Services: restart several units across servers in one run.\n- Network tests: a server-to-server grid.\n\nFixed\n- The Services tab no longer re-reads protection data in a loop on an older daemon.', published: Math.round(Date.now() / 1000) - 86400, url: 'https://github.com/ImYourBoyRoy/Server_Overseer/releases/tag/v0.3.0' } : null, last_checked: Math.round(Date.now() / 1000) - 120, skipped: !!state.updSkipped, auto_check: state.updAuto ?? true, just_updated: null, releases_url: 'https://github.com/ImYourBoyRoy/Server_Overseer/releases' };
+      }
       case 'history_load': return state.history;
       case 'history_save': { const i = state.history.findIndex((r) => r.id === args.run.id); if (i >= 0) state.history[i] = args.run; else state.history.unshift(args.run); return null; }
       case 'history_clear': state.history = []; return null;

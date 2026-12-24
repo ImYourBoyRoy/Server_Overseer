@@ -27,6 +27,7 @@ signed device commands, rings, Android and iOS apps, code signing. The desktop a
   daemon's typed `Operation` set (or the installer over SSH), never through the probe.
 - `app/demo/`: `pnpm demo` serves the interface with a fictional fleet (`mock-tauri.js`) and `screenshots.mjs` retakes `docs/img` for the README. Everything in the mock must stay fictional (documentation addresses, `alice`, neutral host names): the pictures are published.
 - `LICENSE`: PolyForm Noncommercial 1.0.0 (owner's choice, 2026-12-24); companies need a separate commercial license from the owner. Do not change it or add a different license file.
+- `app/src-tauri/src/app_update.rs`, `tauri.updater.conf.json`, `scripts/release/`, `docs/RELEASING.md`: in-app updates of the desktop app. The signing key is the owner's (`~/.tauri/server-overseer-updater.key` and the GitHub secret `TAURI_SIGNING_PRIVATE_KEY`, made 2026-12-24 at the owner's request); never print, copy into the repository or commit it, and put only the **public** key in `tauri.updater.conf.json`. Keep `requireSignedVersion` on, the window without updater permission, and nothing downloading or installing without a click.
 - `spike/`: the throwaway build test behind `docs/BUILD.md`.
 - `contract/`: a pointer to the conformance contract, which lives in the engine crate (golden vectors, fleet policy tests).
 

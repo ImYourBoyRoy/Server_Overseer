@@ -1015,3 +1015,32 @@ export interface NetRecord {
   at: number;
   data: unknown;
 }
+
+// ---- updates for this app -----------------------------------------------------------------------------
+
+export type InstallKind = 'app_image' | 'mac_app' | 'windows_install' | 'linux_package' | 'mac_transient' | 'development' | 'other';
+
+export type UpdatePhase =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'up_to_date' }
+  | { kind: 'available' }
+  | { kind: 'downloading'; received: number; total: number | null; percent: number | null }
+  | { kind: 'ready' }
+  | { kind: 'installing' }
+  | { kind: 'failed'; message: string };
+
+export interface AppUpdateState {
+  /** False in a build made without an update key. */
+  configured: boolean;
+  current_version: string;
+  install: { kind: InstallKind; self_update: boolean; detail: string };
+  phase: UpdatePhase;
+  release: { version: string; notes: string; published: number | null; url: string } | null;
+  last_checked: number | null;
+  skipped: boolean;
+  auto_check: boolean;
+  /** The version this copy was updated from, for one session. */
+  just_updated: string | null;
+  releases_url: string;
+}

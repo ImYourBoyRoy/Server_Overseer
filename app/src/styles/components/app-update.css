@@ -1,0 +1,84 @@
+/* UpdateDialog.svelte and the update chip and notice in the top bar (class prefix `upd-`). */
+.upd-head {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-lg);
+}
+.upd-head.tone-down {
+  color: var(--down);
+}
+.upd-small {
+  font-size: var(--fs-sm);
+  margin: var(--sp-3) 0 0;
+}
+.upd-bar {
+  height: 0.55rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.upd-fill {
+  height: 100%;
+  width: var(--w, 0%);
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+.upd-fill.is-unknown {
+  width: 40%;
+  animation: upd-slide 1.2s ease-in-out infinite alternate;
+}
+@keyframes upd-slide {
+  from { margin-left: 0; }
+  to { margin-left: 60%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upd-fill.is-unknown { animation: none; width: 100%; }
+}
+.upd-notes {
+  margin-top: var(--sp-4);
+}
+.upd-h4 {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-md);
+}
+.upd-pre {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: var(--fs-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.upd-actions {
+  margin-top: var(--sp-4);
+}
+.upd-auto {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+  font-size: var(--fs-sm);
+}
+/* The top-bar chip reuses .app-s; this only tints it by tone. */
+button.upd-chip {
+  border-color: var(--tone);
+  background: var(--tone-bg);
+  color: var(--text);
+}
+.upd-foot {
+  font-size: var(--fs-xs);
+  margin: var(--sp-2) 0 0;
+}
+.upd-foot .btn-link {
+  font-size: inherit;
+}
+.upd-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}

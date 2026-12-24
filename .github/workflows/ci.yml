@@ -72,6 +72,8 @@ jobs:
           pnpm run check
           pnpm test
           pnpm run build
+      - name: Release scripts (updater manifest checks)
+        run: node --test scripts/release
       - name: Backend
         working-directory: app/src-tauri
         run: |
