@@ -1,0 +1,9 @@
+# Text is stored and checked out with LF on every platform. Windows would otherwise check files out with CRLF, which breaks
+# the shell scripts, the golden vectors and the generated snapshot the tests compare byte for byte.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.gz binary
+*.sig binary
