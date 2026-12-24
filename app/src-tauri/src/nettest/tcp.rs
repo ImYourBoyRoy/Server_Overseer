@@ -130,6 +130,20 @@ mod tests {
         assert_eq!((s.latency.sent, s.latency.received, s.state), (3, 3, PortState::Open));
     }
 
+    /// A port nothing listens on right now. Another test may bind the same ephemeral port a moment after it is freed, so
+    /// a port is only used once a plain connect to it has been refused.
+    async fn closed_port() -> u16 {
+        for _ in 0..20 {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            drop(l);
+            if connect_state("127.0.0.1", port, Duration::from_secs(5)).await.0 == PortState::Refused {
+                return port;
+            }
+        }
+        panic!("could not find a closed local port");
+    }
+
     #[tokio::test]
     async fn an_open_port_a_closed_port_and_a_silent_address_are_told_apart() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -138,8 +152,9 @@ mod tests {
         assert_eq!(state, PortState::Open);
         assert!(ms.is_some());
         drop(listener);
-        assert_eq!(connect_state("127.0.0.1", open, Duration::from_secs(2)).await, (PortState::Refused, None));
-        let s = series("127.0.0.1", open, 2, Duration::from_millis(5)).await;
+        let closed = closed_port().await;
+        assert_eq!(connect_state("127.0.0.1", closed, Duration::from_secs(2)).await, (PortState::Refused, None));
+        let s = series("127.0.0.1", closed, 2, Duration::from_millis(5)).await;
         assert_eq!((s.latency.sent, s.latency.received, s.state), (2, 0, PortState::Refused));
     }
 }

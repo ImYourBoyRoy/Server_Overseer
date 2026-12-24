@@ -147,7 +147,9 @@ pub fn parse(output: &str, asked: &[Target]) -> Result<Vec<Cell>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::ssh;
+    #[cfg(unix)]
     use std::time::Duration;
 
     fn t(id: &str, addr: &str, port: u16) -> Target {
