@@ -109,7 +109,9 @@ Project skills live in `.agents/skills/` (`.claude/skills` is a symlink to it fo
 
 ## Git
 
-Branch `main`; `origin` is the owner's **private** GitHub repository (created 2026-12-24 at the owner's request). Commit and push only
-when the owner asks; never make the repository public, tag a release, or add a signing key, certificate or token to it (those belong in
-GitHub secrets the owner creates) without the owner's say-so. CI is `.github/workflows/ci.yml` (Linux, Windows, macOS, daemon bundle);
-`.gitattributes` forces LF. Keep `MEMORY.md`, build output (`target/`, `dist/`) and any `.env` out of commits.
+Branch `main`; `origin` is `github.com/ImYourBoyRoy/Server_Overseer`, **public since 2026-12-24** (the owner's decision, after a scan of the
+whole history for private terms and keys). Everything pushed is now world-readable: run `scripts/check-private.sh` before every commit and never
+push a private value, key or record. Commit and push only when the owner asks; never publish a release (a draft stays a draft until the owner
+publishes it, clearing "pre-release" to roll it out to installed apps), and never add a signing key, certificate or token to the repository (those
+belong in GitHub secrets). CI is `.github/workflows/ci.yml` (Linux, Windows, macOS, daemon bundle); releases are `release.yml` (see
+`docs/RELEASING.md`). `.gitattributes` forces LF. Keep `MEMORY.md`, build output (`target/`, `dist/`) and any `.env` out of commits.
