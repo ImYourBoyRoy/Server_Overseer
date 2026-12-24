@@ -220,6 +220,8 @@ mod tests {
     }
 
     /// The real script, run on this machine against real listeners: an open port and a closed one.
+    // The script is built for Linux servers; it runs here only as a rehearsal, so only on Unix (Windows also delays refusals).
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_script_runs_and_tells_open_from_refused_on_this_machine() {
         if std::process::Command::new("sh")

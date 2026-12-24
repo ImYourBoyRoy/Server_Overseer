@@ -34,8 +34,13 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
+/// Windows answers a refused connect only after it has retried it (two more attempts, half a second apart), so "refused"
+/// arrives after about 2.1 seconds. A shorter limit would call every closed port "dropped".
+const WINDOWS_REFUSAL_FLOOR: Duration = Duration::from_millis(3500);
+
 /// Connect once. The time is only given for a connect that succeeded.
 pub async fn connect_state(addr: &str, port: u16, limit: Duration) -> (PortState, Option<f64>) {
+    let limit = if cfg!(windows) { limit.max(WINDOWS_REFUSAL_FLOOR) } else { limit };
     let start = Instant::now();
     match timeout(limit, TcpStream::connect((addr, port))).await {
         Err(_) => (PortState::Dropped, None),
