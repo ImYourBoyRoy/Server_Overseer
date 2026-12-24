@@ -3,7 +3,7 @@
 Keep a fleet of Linux servers updated, restarted safely and under control, from a laptop or a phone,
 without typing a sudo password for routine work, and without letting an AI agent hold one either.
 
-**Status (2026-12-04): working, not finished.** The daemon, the CLI and a Linux desktop app are built and tested:
+**Status (2026-12-04): working, not finished.** The daemon, the CLI and a desktop app are built and tested (the app on Linux by hand; on Windows and macOS only by the automated checks, see Platforms):
 fleet overview, accounts (sudo passwords in the system keyring), updates, service and reboot control, rules and
 before/after-restart tasks, a device manager (add a server, push the daemon, uninstall), a read-only cooling view of the hosts'
 fan controller (with guards before a long upgrade or a reboot), and tracked bulk actions (update, install the daemon,
@@ -15,7 +15,7 @@ service restarts and the reboot also run in the daemon (E3 of [docs/ENGINE_PORT.
 choose the account the daemon runs as** (an existing one, or a new dedicated one) and never creates or changes an account otherwise. Both the account and who may call the daemon can be changed later from the CLI
 (`overseer account`, `overseer access`), MCP (always approved by a person) and the app, with a self-undoing account switch;
 see [deploy/README.md](deploy/README.md). An update run takes options (safe upgrade, cache clean mode, per-run stage skips), the same on `overseer plan`/`apply`, MCP and the app's Updates tab (D1, against fakes only). Each device also keeps saved update settings that every run follows, unattended ones too, and a list of locked applications (held at their installed version), in a marked block of its policy file (`overseer settings`, MCP read, and a card on the Updates tab; against fakes only). A device's settings and locks can be copied to other devices from the card or the fleet page, previewed per device and undoable (names only; each device stamps its own versions; docs/SETTINGS_COPY.md; against fakes only). **Schedule preview (SCH-1, 2026-12-06, against fakes only):** `overseer schedule preview --file schedule.json` (or `-` for stdin; `--count`, `--from`, `--zone`, `--local`) says in words what a draft schedule means and lists its next runs in the server's local time and in UTC, with warnings; the daemon answers it read-only from its own time zone data (`ScheduleDryRun`), `--local` computes on your computer instead. The app has a preview-only **Schedules** tab (builder or pasted document). Nothing is saved and nothing fires yet (`docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); time zones use `jiff` 1.1.0. Not built: saving and running schedules, a schedule builder that can be copied between servers,
-signed device commands, held prompts, staged waves and rings, phone notifications, and apps for other platforms. An MCP gateway for AI agents (`overseer mcp`, with per-host
+signed device commands, held prompts, staged waves and rings, phone notifications, and apps for Android and iOS. An MCP gateway for AI agents (`overseer mcp`, with per-host
 ask/auto approvals) is built but has not been tried with a real agent or host. See
 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the line-by-line status. Names are working names.
 
@@ -50,6 +50,24 @@ them, read-only. There is no web service. Read the full design in [docs/DESIGN.m
 | `.github/workflows/` | CI: Rust and frontend tests, formatting and lint, and the privacy scan. |
 | `docs/rollouts/` | Dated records of real-host runs. First: your own, kept private (see `docs/rollouts/README.md`). |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents (`CLAUDE.md` imports it). |
+
+## Platforms
+
+| System | What you get | Needs |
+|---|---|---|
+| **Linux** x86_64 | the desktop app (`.deb`, `.rpm`, `.AppImage`) and the static daemon bundle | the daemon runs on systemd servers (Ubuntu and Debian are what it has been run on) |
+| **Windows** 10 or later, x64 | the desktop app (`.msi`, `.exe`) | the OpenSSH client (`ssh`, `ssh-keygen`, `ssh-keyscan`) and `tar`, both part of Windows |
+| **macOS** (Apple silicon and Intel) | the desktop app (`.dmg`) | `ssh`, `ssh-keygen`, `ssh-keyscan` and `tar`, all part of macOS |
+
+The daemon and the CLI are Linux server software. The desktop app on any system manages Linux servers over SSH, and every
+installer carries the daemon bundle it installs on a server. Saved sudo passwords go to the system's own store: Secret Service
+(Linux), Keychain (macOS), Credential Manager (Windows).
+
+**What has been verified.** GitHub-hosted runners for all three systems build the app, lint it and run its unit tests on every
+push. A person has run the app on Linux only. The Windows and macOS keystores, SSH from those systems to a real server, and the
+installers themselves have **never been run by hand**. The installers are **not code-signed** (no certificates exist yet):
+Windows SmartScreen and macOS Gatekeeper will warn. Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed,
+into a draft pre-release, and nothing is published until a person publishes it. See [docs/BUILD.md](docs/BUILD.md).
 
 ## See it: the desktop app
 

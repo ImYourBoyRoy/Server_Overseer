@@ -33,7 +33,8 @@ built on Linux.
 | Android arm64, x86_64, armv7 (API 21) | core `.so`, includes `ring` | `cargo ndk` (NDK r30) | `file`: ELF for Android 21, built by NDK r30 (all three ABIs) |
 | Linux desktop | Tauri app, 12 MB, no bundle | `cargo tauri build --no-bundle` | **launched** on a Wayland GNOME desktop; the window shows `linux-x86_64 envelope=true tls=true` (owner-confirmed), so the Rust core answers through Tauri's IPC. A first build on the previous crate versions showed an unexplained error window and was overwritten before I could inspect it; the rebuild on the latest stack worked, and its verbose log has no errors |
 | Android | Tauri debug APK, 151 MB (debug symbols), arm64-v8a | `cargo tauri android build --debug --apk --target aarch64` | built in about 6 minutes on JDK 26, Gradle 9.9.3, AGP 9.5.3, Kotlin 2.4.21, NDK r30; `aapt2`: package `com.imyourboyroy.overseer_spike.debug`, targetSdk 37 (installed on a device: not tested) |
-| Windows desktop GUI, macOS GUI, iOS | Tauri app | native guests | **not tested yet** |
+| Windows desktop GUI, macOS GUI | Tauri app | GitHub-hosted runners (`windows-latest`, `macos-latest`) | **built, linted and unit-tested in CI (2026-12-24)**; never run by hand |
+| iOS | Tauri app | macOS guest | **not tested yet** |
 
 What the results mean:
 
@@ -112,6 +113,20 @@ cd app && cargo tauri build --no-bundle                                  # Linux
   `tools/windows-build/`). macOS GUI and iOS: build on the macOS guest through `../Remote_Build`
   (Xcode 26.6 there). Neither guest has been used for this yet; using them mutates a guest's work
   directory and needs the owner's go-ahead.
-- Code signing, macOS notarisation and Windows signing are not covered.
-- CI: PeriWire's `.github/workflows/release.yml` (native runners per OS) is the template if a hosted
-  matrix is wanted later.
+- Code signing, macOS notarisation and Windows signing are not covered: the installers are unsigned. Certificates and keys go in
+  GitHub secrets the owner creates, never in this repository.
+
+## Hosted CI and releases (2026-12-24)
+
+- `.github/workflows/ci.yml` runs on every push: privacy scan, daemon workspace (fmt, clippy, tests, installer tests), the Linux app,
+  the dependency audit, the static musl daemon bundle, and the app on `windows-latest` and `macos-latest` (frontend tests and
+  build, shared-crate tests, clippy and the Tauri crate's tests).
+- `.github/workflows/release.yml` runs when a `v*` tag is pushed (the tag must match `Cargo.toml` and `tauri.conf.json`). It builds the
+  daemon bundle once, then the app on Linux, Windows, macOS (Apple silicon) and macOS (Intel) with `tauri-apps/tauri-action`, and
+  attaches everything to a **draft pre-release**. `app/src-tauri/tauri.release.conf.json` adds the bundle to each installer as a
+  resource (`dist/overseer-<version>-x86_64-unknown-linux-musl/`), where the app looks for it (`installer::locate_bundle`).
+- A local build of an installer embeds whatever `config/fleet.policy` exists on that machine (the bundle copies it): build releases
+  in CI, which only has the example policy.
+- Porting notes: `overseer_proto::fsperm` is the one place that sets owner-only permissions (Unix modes; no-op on Windows);
+  `fsperm::replace_file` retries on Windows; approval ids use the OS random source; the port check waits out Windows' connect
+  retries; the "this device" probe exists on Linux only.

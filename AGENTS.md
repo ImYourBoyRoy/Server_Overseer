@@ -11,7 +11,7 @@ a per-host daemon, a fleet manager, an MCP server and native apps (no web servic
 daemon, CLI and a Linux desktop app are built and tested; nothing has run on a fleet: the update run, a service restart and a reboot ran once on one real host (a lab host, 2026-12-08), and the daemon
 is installed on one host (that same host).** The Rust engine does plan, verdict, the update run, service restarts and the reboot (E3 built 2026-12-04 against
 fakes, run once on a lab host 2026-12-08); nothing in the executor, the daemon or the app's probe starts or looks for the host's `update-clean` any more (E4, 2026-12-06; only the shared file names remain, see `docs/ENGINE_PORT.md`). Service manager: S0 to S5 are built against fakes, with the one CLI rehearsal noted below (S0 to S3 2026-12-10, S4 bulk and the S5 closeout 2026-12-14: the app's "Change a service..." changes one unit on several servers, never a guarded or blocked unit, one plain click except for stop, enable and disable; 2026-12-10: `crates/overseer-proto/src/services/` holds the capability table, wording and one protection resolver; `docs/SERVICES_MANAGER.md`; ssh* and tailscaled are guarded (a restart has a preflight and a rescue timer), the daemon's own units, dbus, logind, journald, networkd, resolved and the firewall, networking and fan units stay blocked; no typed phrase for a service action on one server (a bulk stop, enable or disable asks for one); approval classes `restart`, `service` and `critical` (no auto mode): **a host with `restart = auto` now still asks a person for a critical change** (a careful or guarded service, a unit the fleet policy requires, every override); the guarded ssh restart ran once on a real lab host over the CLI on 2026-12-15 (rescue timer armed and cancelled); the bulk-run code also ran once against that host's daemon through a harness (2026-12-15); the rescue timer firing, a multi-server bulk run and the window itself have never run on a real host; `scripts/gen-service-table.sh` regenerates the app snapshot after any change to those tables). Schedules: only the preview exists (SCH-1, 2026-12-06: `crates/overseer-schedule`, `ScheduleDryRun`, `overseer schedule preview`, the app's preview-only Schedules tab; `docs/SCHEDULES.md`, `docs/SCH1_PLAN.md`); not built: saving or firing a schedule and a schedule builder that replicates between servers,
-signed device commands, rings, other platforms. What exists:
+signed device commands, rings, Android and iOS apps, code signing. The desktop app is ported to Windows and macOS (2026-12-24: compiled, linted and unit-tested by GitHub runners; never run by hand there) and ships unsigned installers through `.github/workflows/release.yml`. What exists:
 
 - `docs/DESIGN.md`: the design (read first), with the owner's decisions and open questions.
 - `crates/overseer-engine/tests/golden/`: the **frozen golden vectors** recorded from the former Python `update-clean` 3.0.0a1
@@ -106,5 +106,7 @@ Project skills live in `.agents/skills/` (`.claude/skills` is a symlink to it fo
 
 ## Git
 
-Local repository on branch `main`, no remote yet. Commit only when the owner asks. Keep `MEMORY.md`,
-build output (`target/`, `dist/`) and any `.env` out of commits.
+Branch `main`; `origin` is the owner's **private** GitHub repository (created 2026-12-24 at the owner's request). Commit and push only
+when the owner asks; never make the repository public, tag a release, or add a signing key, certificate or token to it (those belong in
+GitHub secrets the owner creates) without the owner's say-so. CI is `.github/workflows/ci.yml` (Linux, Windows, macOS, daemon bundle);
+`.gitattributes` forces LF. Keep `MEMORY.md`, build output (`target/`, `dist/`) and any `.env` out of commits.
